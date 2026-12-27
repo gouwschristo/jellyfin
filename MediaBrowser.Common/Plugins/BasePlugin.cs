@@ -51,8 +51,29 @@ namespace MediaBrowser.Common.Plugins
         /// <summary>
         /// Gets a value indicating whether the plugin can be uninstalled.
         /// </summary>
-        public bool CanUninstall => !Path.GetDirectoryName(AssemblyFilePath)
-            .Equals(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), StringComparison.Ordinal);
+        public bool CanUninstall
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(AssemblyFilePath))
+                {
+                    // Built-in plugins embedded in the application have no assembly file path.
+                    return false;
+                }
+
+                var executingAssemblyLocation = Assembly.GetExecutingAssembly().Location;
+                if (string.IsNullOrEmpty(executingAssemblyLocation))
+                {
+                    // On Android embedded assemblies do not report a file location.
+                    return true;
+                }
+
+                return !string.Equals(
+                    Path.GetDirectoryName(AssemblyFilePath),
+                    Path.GetDirectoryName(executingAssemblyLocation),
+                    StringComparison.Ordinal);
+            }
+        }
 
         /// <summary>
         /// Gets the plugin info.
