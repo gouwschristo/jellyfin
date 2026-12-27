@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using CommandLine;
@@ -111,7 +110,7 @@ namespace Jellyfin.Server
 
             _logger.LogInformation(
                 "Jellyfin version: {Version}",
-                Assembly.GetEntryAssembly()!.GetName().Version!.ToString(3));
+                typeof(Program).Assembly.GetName().Version!.ToString(3));
 
             StartupHelpers.LogEnvironmentInfo(_logger, appPaths);
 
@@ -175,7 +174,7 @@ namespace Jellyfin.Server
             try
             {
                 _jellyfinHost = Host.CreateDefaultBuilder()
-                    .UseConsoleLifetime()
+                    .UsePlatformLifetime()
                     .ConfigureServices(services => appHost.Init(services))
                     .ConfigureWebHostDefaults(webHostBuilder =>
                     {
@@ -301,6 +300,19 @@ namespace Jellyfin.Server
                 _appHost = null;
                 _jellyfinHost?.Dispose();
                 _jellyfinHost = null;
+            }
+        }
+
+        /// <summary>
+        /// Requests a graceful shutdown of the running server host.
+        /// </summary>
+        /// <returns>A task that completes when the host has stopped.</returns>
+        public static async Task RequestShutdownAsync()
+        {
+            var host = _jellyfinHost;
+            if (host is not null)
+            {
+                await host.StopAsync().ConfigureAwait(false);
             }
         }
 

@@ -219,6 +219,19 @@ namespace MediaBrowser.MediaEncoding.Encoder
             {
                 // Determine a probe path from the mpeg path
                 _ffprobePath = FfprobePathRegex().Replace(_ffmpegPath, "ffprobe$1");
+                if (!File.Exists(_ffprobePath))
+                {
+                    var directory = Path.GetDirectoryName(_ffmpegPath);
+                    var ffprobeFileName = Path.GetFileName(_ffmpegPath).Replace("ffmpeg", "ffprobe", StringComparison.Ordinal);
+                    if (!string.IsNullOrEmpty(directory) && !string.Equals(ffprobeFileName, Path.GetFileName(_ffprobePath), StringComparison.Ordinal))
+                    {
+                        var alternatePath = Path.Combine(directory, ffprobeFileName);
+                        if (File.Exists(alternatePath))
+                        {
+                            _ffprobePath = alternatePath;
+                        }
+                    }
+                }
 
                 // Interrogate to understand what coders are supported
                 var validator = new EncoderValidator(_logger, _ffmpegPath);

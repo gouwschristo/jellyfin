@@ -43,7 +43,7 @@ namespace Emby.Server.Implementations.AppBase
         public string WebPath { get; }
 
         /// <inheritdoc/>
-        public string ProgramSystemPath { get; } = AppContext.BaseDirectory;
+        public string ProgramSystemPath { get; } = string.IsNullOrWhiteSpace(AppContext.BaseDirectory) ? Environment.CurrentDirectory : AppContext.BaseDirectory;
 
         /// <inheritdoc/>
         public string DataPath { get; }

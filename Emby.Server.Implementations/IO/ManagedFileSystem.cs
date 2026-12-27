@@ -30,6 +30,7 @@ namespace Emby.Server.Implementations.IO
         private readonly ILogger<ManagedFileSystem> _logger;
         private readonly List<IShortcutHandler> _shortcutHandlers;
         private readonly string _tempPath;
+        private readonly string _programDataPath;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="ManagedFileSystem"/> class.
@@ -44,6 +45,7 @@ namespace Emby.Server.Implementations.IO
         {
             _logger = logger;
             _tempPath = applicationPaths.TempDirectory;
+            _programDataPath = applicationPaths.ProgramDataPath;
             _shortcutHandlers = shortcutHandlers.ToList();
         }
 
@@ -551,6 +553,11 @@ namespace Emby.Server.Implementations.IO
         /// <inheritdoc />
         public virtual IEnumerable<FileSystemMetadata> GetDrives()
         {
+            if (OperatingSystem.IsAndroid())
+            {
+                return GetAndroidDrives();
+            }
+
             // check for ready state to avoid waiting for drives to timeout
             // some drives on linux have no actual size or are used for other purposes
             return DriveInfo.GetDrives()
@@ -564,6 +571,62 @@ namespace Emby.Server.Implementations.IO
                     FullName = d.RootDirectory.FullName,
                     IsDirectory = true
                 });
+        }
+
+        private IEnumerable<FileSystemMetadata> GetAndroidDrives()
+        {
+            var drives = new List<FileSystemMetadata>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            void AddDrive(string? path, string? name = null)
+            {
+                if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+                {
+                    return;
+                }
+
+                var fullPath = Path.GetFullPath(path);
+                if (seen.Add(fullPath))
+                {
+                    drives.Add(new FileSystemMetadata
+                    {
+                        Name = name ?? fullPath,
+                        FullName = fullPath,
+                        IsDirectory = true
+                    });
+                }
+            }
+
+            AddDrive("/storage/emulated/0", "Internal storage");
+
+            try
+            {
+                foreach (var line in File.ReadLines("/proc/mounts"))
+                {
+                    var parts = line.Split(' ', 4, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length < 2 || !parts[1].StartsWith("/storage/", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    var mountPoint = parts[1];
+                    var relativePath = mountPoint["/storage/".Length..];
+                    if (!relativePath.Contains('/', StringComparison.Ordinal)
+                        && !string.Equals(relativePath, "emulated", StringComparison.Ordinal)
+                        && !string.Equals(relativePath, "self", StringComparison.Ordinal))
+                    {
+                        AddDrive(mountPoint, relativePath);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Unable to enumerate Android storage mounts");
+            }
+
+            AddDrive(Path.Combine(_programDataPath, "smb-library"), "SMB library");
+
+            return drives;
         }
 
         /// <inheritdoc />

@@ -367,7 +367,7 @@ internal class JellyfinMigrationService
 
     private static string GetJellyfinVersion()
     {
-        return Assembly.GetEntryAssembly()!.GetName().Version!.ToString();
+        return typeof(JellyfinMigrationService).Assembly.GetName().Version!.ToString();
     }
 
     public async Task CleanupSystemAfterMigration(ILogger logger)

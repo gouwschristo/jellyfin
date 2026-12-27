@@ -33,8 +33,26 @@ public sealed class StartupUiRenderer
     public static async Task<StartupUiRenderer> CreateAsync(string templatePath)
     {
         var fileTemplate = await File.ReadAllTextAsync(templatePath).ConfigureAwait(false);
+        return await CreateFromTemplateAsync(fileTemplate).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Compiles the startup UI template from a stream.
+    /// </summary>
+    /// <param name="templateStream">A stream containing the <c>index.mstemplate.html</c> template.</param>
+    /// <returns>A ready to use <see cref="StartupUiRenderer"/>.</returns>
+    public static async Task<StartupUiRenderer> CreateAsync(Stream templateStream)
+    {
+        ArgumentNullException.ThrowIfNull(templateStream);
+        using var reader = new StreamReader(templateStream);
+        var template = await reader.ReadToEndAsync().ConfigureAwait(false);
+        return await CreateFromTemplateAsync(template).ConfigureAwait(false);
+    }
+
+    private static async Task<StartupUiRenderer> CreateFromTemplateAsync(string template)
+    {
         var renderer = (await ParserOptionsBuilder.New()
-            .WithTemplate(fileTemplate)
+            .WithTemplate(template)
             .WithFormatter(
             (Version version, int arg) =>
             {

@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources/Configuration/*" />
+    <EmbeddedResource Include="ServerSetupApp/index.mstemplate.html" LogicalName="Jellyfin.Server.ServerSetupApp.index.mstemplate.html" />
   </ItemGroup>
 
   <!-- Code Analyzers -->

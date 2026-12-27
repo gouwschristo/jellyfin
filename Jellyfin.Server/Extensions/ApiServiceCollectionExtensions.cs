@@ -233,10 +233,10 @@ namespace Jellyfin.Server.Extensions
                 });
 
                 // Add all xml doc files to swagger generator.
-                var xmlFiles = Directory.EnumerateFiles(
-                    AppContext.BaseDirectory,
-                    "*.xml",
-                    SearchOption.TopDirectoryOnly);
+                var baseDirectory = AppContext.BaseDirectory;
+                var xmlFiles = string.IsNullOrWhiteSpace(baseDirectory) || !Directory.Exists(baseDirectory)
+                    ? []
+                    : Directory.GetFiles(baseDirectory, "*.xml", SearchOption.TopDirectoryOnly);
 
                 foreach (var xmlFile in xmlFiles)
                 {

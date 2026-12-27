@@ -1,5 +1,11 @@
 {
     "Serilog": {
+        "Using": [
+            "Serilog.Sinks.Console",
+            "Serilog.Sinks.Async",
+            "Serilog.Sinks.File",
+            "Serilog.Enrichers.Thread"
+        ],
         "MinimumLevel": {
             "Default": "Information",
             "Override": {

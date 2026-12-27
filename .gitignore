@@ -9,6 +9,7 @@
 .metadata
 bin/
 tmp/
+.android-deps/
 *.tmp
 *.bak
 *.swp

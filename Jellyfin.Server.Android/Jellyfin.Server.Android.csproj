@@ -1,0 +1,110 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>31</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Jellyfin.Server.Android</RootNamespace>
+    <AssemblyName>jellyfin-android</AssemblyName>
+    <ApplicationId>org.jellyfin.server.android</ApplicationId>
+    <ApplicationTitle>Jellyfin Server</ApplicationTitle>
+    <ApplicationVersion>130000</ApplicationVersion>
+    <ApplicationDisplayVersion>13.0.0</ApplicationDisplayVersion>
+    <JellyfinAndroidAbi Condition="'$(JellyfinAndroidAbi)' == ''">universal</JellyfinAndroidAbi>
+    <RuntimeIdentifiers Condition="'$(JellyfinAndroidAbi)' == 'universal'">android-arm64;android-x64</RuntimeIdentifiers>
+    <RuntimeIdentifiers Condition="'$(JellyfinAndroidAbi)' == 'arm64-v8a'">android-arm64</RuntimeIdentifiers>
+    <RuntimeIdentifiers Condition="'$(JellyfinAndroidAbi)' == 'x86_64'">android-x64</RuntimeIdentifiers>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <AndroidLinkMode>None</AndroidLinkMode>
+    <PublishTrimmed>false</PublishTrimmed>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <AndroidUseApkSigner>true</AndroidUseApkSigner>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <!-- The .NET Android publish pipeline does not assign DestinationSubPath to the app pdb. -->
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <JellyfinServerConfiguration>Release</JellyfinServerConfiguration>
+    <JellyfinServerProject>$(MSBuildThisFileDirectory)..\Jellyfin.Server\Jellyfin.Server.csproj</JellyfinServerProject>
+    <JellyfinServerOutput>$(MSBuildThisFileDirectory)..\Jellyfin.Server\bin\$(JellyfinServerConfiguration)\net11.0</JellyfinServerOutput>
+    <JellyfinAspNetRuntimeVersion>11.0.1</JellyfinAspNetRuntimeVersion>
+    <JellyfinWebDist Condition="'$(JellyfinWebDist)' == ''">$(MSBuildThisFileDirectory)..\.android-deps\jellyfin-web\dist</JellyfinWebDist>
+    <JellyfinFfmpegOutput Condition="'$(JellyfinFfmpegOutput)' == ''">$(MSBuildThisFileDirectory)..\.android-deps\ffmpeg</JellyfinFfmpegOutput>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SMBLibrary" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageDownload Include="Microsoft.AspNetCore.App.Runtime.linux-x64" Version="[$(JellyfinAspNetRuntimeVersion)]" />
+    <PackageDownload Include="SkiaSharp.NativeAssets.Android" Version="[3.119.4]" />
+    <PackageDownload Include="HarfBuzzSharp.NativeAssets.Android" Version="[8.3.1.5]" />
+    <PackageDownload Include="bblanchon.PDFium.Android" Version="[147.0.7690]" />
+    <PackageDownload Include="SQLite" Version="[3.53.4]" />
+  </ItemGroup>
+
+  <Target Name="BuildJellyfinServer" BeforeTargets="ResolveAssemblyReferences;PrepareAndroidNativeLibraries;PackageJellyfinAssets" Condition="'$(DesignTimeBuild)' != 'true'">
+    <MSBuild Projects="$(JellyfinServerProject)" Targets="Build" Properties="Configuration=$(JellyfinServerConfiguration)" RemoveProperties="TargetFramework;TargetFrameworks;RuntimeIdentifier;RuntimeIdentifiers;SelfContained;PublishTrimmed;PublishReadyToRun;PublishReadyToRunComposite;Platform;PlatformTarget" BuildInParallel="false" />
+  </Target>
+
+  <Target Name="ResolveJellyfinServerAssemblies" BeforeTargets="ResolveAssemblyReferences" DependsOnTargets="BuildJellyfinServer">
+    <CreateItem Include="$(JellyfinServerOutput)/*.dll">
+      <Output TaskParameter="Include" ItemName="_JellyfinServerAssembly" />
+    </CreateItem>
+    <CreateItem Include="$(NuGetPackageRoot)microsoft.aspnetcore.app.runtime.linux-x64/$(JellyfinAspNetRuntimeVersion)/runtimes/linux-x64/lib/net11.0/*.dll">
+      <Output TaskParameter="Include" ItemName="_AspNetCoreAssembly" />
+    </CreateItem>
+    <ItemGroup>
+      <Reference Include="@(_JellyfinServerAssembly)" />
+      <Reference Include="@(_AspNetCoreAssembly)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="PrepareAndroidNativeLibraries" BeforeTargets="_CheckProjectItems" DependsOnTargets="BuildJellyfinServer">
+    <Error Condition="!Exists('$(JellyfinFfmpegOutput)/arm64-v8a/ffmpeg')" Text="Android FFmpeg binaries were not found in '$(JellyfinFfmpegOutput)'. Run deployment/android/build.sh or set JellyfinFfmpegOutput." />
+    <Error Condition="!Exists('$(JellyfinFfmpegOutput)/x86_64/ffmpeg')" Text="Android FFmpeg binaries were not found in '$(JellyfinFfmpegOutput)'. Run deployment/android/build.sh or set JellyfinFfmpegOutput." />
+
+    <Copy Condition="'$(JellyfinAndroidAbi)' != 'x86_64'" SourceFiles="$(JellyfinFfmpegOutput)/arm64-v8a/ffmpeg" DestinationFiles="$(IntermediateOutputPath)native/arm64-v8a/libffmpeg.so" />
+    <Copy Condition="'$(JellyfinAndroidAbi)' != 'x86_64'" SourceFiles="$(JellyfinFfmpegOutput)/arm64-v8a/ffprobe" DestinationFiles="$(IntermediateOutputPath)native/arm64-v8a/libffprobe.so" />
+    <Copy Condition="'$(JellyfinAndroidAbi)' != 'arm64-v8a'" SourceFiles="$(JellyfinFfmpegOutput)/x86_64/ffmpeg" DestinationFiles="$(IntermediateOutputPath)native/x86_64/libffmpeg.so" />
+    <Copy Condition="'$(JellyfinAndroidAbi)' != 'arm64-v8a'" SourceFiles="$(JellyfinFfmpegOutput)/x86_64/ffprobe" DestinationFiles="$(IntermediateOutputPath)native/x86_64/libffprobe.so" />
+
+    <ItemGroup Condition="'$(JellyfinAndroidAbi)' != 'x86_64'">
+      <AndroidNativeLibrary Include="$(IntermediateOutputPath)native/arm64-v8a/libffmpeg.so" Abi="arm64-v8a" />
+      <AndroidNativeLibrary Include="$(IntermediateOutputPath)native/arm64-v8a/libffprobe.so" Abi="arm64-v8a" />
+      <AndroidNativeLibrary Include="$(NuGetPackageRoot)skiasharp.nativeassets.android/3.119.4/runtimes/android-arm64/native/libSkiaSharp.so" Abi="arm64-v8a" />
+      <AndroidNativeLibrary Include="$(NuGetPackageRoot)harfbuzzsharp.nativeassets.android/8.3.1.5/runtimes/android-arm64/native/libHarfBuzzSharp.so" Abi="arm64-v8a" />
+      <AndroidNativeLibrary Include="$(NuGetPackageRoot)bblanchon.pdfium.android/147.0.7690/runtimes/android-arm64/native/libpdfium.so" Abi="arm64-v8a" />
+      <AndroidNativeLibrary Include="$(NuGetPackageRoot)sqlite/3.53.4/runtimes/android-arm64/native/libe_sqlite3.so" Abi="arm64-v8a" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(JellyfinAndroidAbi)' != 'arm64-v8a'">
+      <AndroidNativeLibrary Include="$(IntermediateOutputPath)native/x86_64/libffmpeg.so" Abi="x86_64" />
+      <AndroidNativeLibrary Include="$(IntermediateOutputPath)native/x86_64/libffprobe.so" Abi="x86_64" />
+      <AndroidNativeLibrary Include="$(NuGetPackageRoot)skiasharp.nativeassets.android/3.119.4/runtimes/android-x64/native/libSkiaSharp.so" Abi="x86_64" />
+      <AndroidNativeLibrary Include="$(NuGetPackageRoot)harfbuzzsharp.nativeassets.android/8.3.1.5/runtimes/android-x64/native/libHarfBuzzSharp.so" Abi="x86_64" />
+      <AndroidNativeLibrary Include="$(NuGetPackageRoot)bblanchon.pdfium.android/147.0.7690/runtimes/android-x64/native/libpdfium.so" Abi="x86_64" />
+      <AndroidNativeLibrary Include="$(NuGetPackageRoot)sqlite/3.53.4/runtimes/android-x64/native/libe_sqlite3.so" Abi="x86_64" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="PackageJellyfinAssets" BeforeTargets="_ComputeAndroidAssetsPaths" DependsOnTargets="BuildJellyfinServer">
+    <Error Condition="!Exists('$(JellyfinWebDist)/index.html')" Text="Jellyfin Web assets were not found in '$(JellyfinWebDist)'. Run deployment/android/build.sh or set JellyfinWebDist." />
+    <ZipDirectory SourceDirectory="$(JellyfinWebDist)" DestinationFile="$(IntermediateOutputPath)jellyfin-web.zip" Overwrite="true" />
+    <ZipDirectory SourceDirectory="$(MSBuildThisFileDirectory)..\Jellyfin.Server\wwwroot" DestinationFile="$(IntermediateOutputPath)server-wwwroot.zip" Overwrite="true" />
+    <ItemGroup>
+      <AndroidAsset Include="$(IntermediateOutputPath)jellyfin-web.zip" Link="jellyfin-web.zip" />
+      <AndroidAsset Include="$(IntermediateOutputPath)server-wwwroot.zip" Link="server-wwwroot.zip" />
+    </ItemGroup>
+  </Target>
+
+</Project>

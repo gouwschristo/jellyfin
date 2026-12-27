@@ -262,9 +262,37 @@ namespace Emby.Server.Implementations
         /// Gets the current application name.
         /// </summary>
         /// <value>The application name.</value>
-        public string ApplicationProductName { get; } = FileVersionInfo.GetVersionInfo(Assembly.GetEntryAssembly().Location).ProductName;
+        public string ApplicationProductName { get; } = GetApplicationProductName();
 
         public string SystemId => _deviceId.Value;
+
+        private static string GetApplicationProductName()
+        {
+            var configuredName = Environment.GetEnvironmentVariable("JELLYFIN_PRODUCT_NAME");
+            if (!string.IsNullOrWhiteSpace(configuredName))
+            {
+                return configuredName;
+            }
+
+            var entryAssembly = Assembly.GetEntryAssembly();
+            if (entryAssembly is not null && !string.IsNullOrEmpty(entryAssembly.Location))
+            {
+                try
+                {
+                    var productName = FileVersionInfo.GetVersionInfo(entryAssembly.Location).ProductName;
+                    if (!string.IsNullOrWhiteSpace(productName))
+                    {
+                        return productName;
+                    }
+                }
+                catch (Exception)
+                {
+                    // Fall back to the default product name if version metadata is unavailable.
+                }
+            }
+
+            return "Jellyfin Server";
+        }
 
         /// <inheritdoc/>
         public string Name => ApplicationProductName;

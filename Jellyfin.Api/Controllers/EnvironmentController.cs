@@ -177,6 +177,15 @@ public class EnvironmentController : BaseJellyfinApiController
     [ProducesResponseType(StatusCodes.Status200OK)]
     public ActionResult<DefaultDirectoryBrowserInfoDto> GetDefaultDirectoryBrowser()
     {
+        if (OperatingSystem.IsAndroid())
+        {
+            var drive = _fileSystem.GetDrives().FirstOrDefault();
+            if (drive is not null)
+            {
+                return new DefaultDirectoryBrowserInfoDto { Path = drive.FullName };
+            }
+        }
+
         return new DefaultDirectoryBrowserInfoDto();
     }
 }

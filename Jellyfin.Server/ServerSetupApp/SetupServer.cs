@@ -91,15 +91,24 @@ public sealed class SetupServer : IDisposable
     public async Task RunAsync()
     {
         ReportActivity(StartupActivity.Starting);
-        _startupUiRenderer = await StartupUiRenderer.CreateAsync(
-            Path.Combine(AppContext.BaseDirectory, "ServerSetupApp", "index.mstemplate.html")).ConfigureAwait(false);
+        var templatePath = Path.Combine(AppContext.BaseDirectory, "ServerSetupApp", "index.mstemplate.html");
+        if (File.Exists(templatePath))
+        {
+            _startupUiRenderer = await StartupUiRenderer.CreateAsync(templatePath).ConfigureAwait(false);
+        }
+        else
+        {
+            using var templateStream = typeof(SetupServer).Assembly.GetManifestResourceStream("Jellyfin.Server.ServerSetupApp.index.mstemplate.html")
+                ?? throw new FileNotFoundException("The server startup UI template could not be found.", templatePath);
+            _startupUiRenderer = await StartupUiRenderer.CreateAsync(templateStream).ConfigureAwait(false);
+        }
 
         ThrowIfDisposed();
         var retryAfterValue = TimeSpan.FromSeconds(5);
         var config = _configurationManager.GetNetworkConfiguration()!;
         _startupServer?.Dispose();
         _startupServer = Host.CreateDefaultBuilder(["hostBuilder:reloadConfigOnChange=false"])
-            .UseConsoleLifetime()
+            .UsePlatformLifetime()
             .UseSerilog()
             .ConfigureServices(serv =>
             {
