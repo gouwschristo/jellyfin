@@ -84,7 +84,7 @@ if [[ ! -f "$WEB_DIST/index.html" ]]; then
 fi
 
 FFMPEG_OUT="$DEPS_DIR/ffmpeg"
-FFMPEG_FEATURES_MARKER=".x264-libass-v1"
+FFMPEG_FEATURES_MARKER=".x264-libass-v2"
 TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
 FFMPEG_SRC="$DEPS_DIR/src/ffmpeg"
 
@@ -304,6 +304,7 @@ EOF
         mkdir -p "$ff_build" "$FFMPEG_OUT/$abi"
         (
             cd "$ff_build"
+            # --enable-small removes codec profile names (e.g. HEVC "Main 10"), which breaks Jellyfin direct-play matching.
             "$FFMPEG_SRC/configure" \
                 --prefix="$FFMPEG_OUT/$abi" \
                 --target-os=android --arch="$arch" --cpu="$ffmpeg_cpu" --enable-cross-compile \
@@ -316,7 +317,7 @@ EOF
                 --strip="${strip}" \
                 --pkg-config=/usr/bin/pkg-config \
                 --pkg-config-flags=--static \
-                --enable-static --disable-shared --enable-pic --enable-small \
+                --enable-static --disable-shared --enable-pic \
                 --disable-doc --disable-htmlpages --disable-manpages --disable-podpages --disable-txtpages \
                 --disable-debug --disable-symver --disable-autodetect --disable-ffplay \
                 --enable-ffmpeg --enable-ffprobe \

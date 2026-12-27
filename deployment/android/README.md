@@ -69,8 +69,10 @@ Jellyfin probes the `.strm` URLs through the gateway, so SMB media gets normal m
 ## Scope and limitations
 
 - Direct play and software transcoding are supported. Subtitle burn-in uses the bundled libass with Android system fonts (`/system/fonts`, `/product/fonts`, `/system_ext/fonts`) and fonts embedded in media files.
+- In the Jellyfin Android app, enable **Allow SSA/ASS subtitles in direct play** (avatar menu → **Client Settings** → **Video player**) to prevent ASS subtitle burn-in from forcing a video transcode. Complex ASS styling is reduced to basic styling in that mode.
 - Software transcoding is CPU-bound and has no hardware acceleration. High-bitrate 4K HEVC transcodes may not keep up on slower devices; direct play or lower transcode resolution works better.
 - Hardware transcoding (MediaCodec/QSV/NVENC/VAAPI) is not available.
+- If upgrading an existing installation that scanned media with an older FFmpeg build, refresh library metadata once (e.g. **Refresh metadata → Replace all metadata** on the library/series) so stored codec profile values are re-probed for direct-play matching.
 - Plugins can be installed through Jellyfin into the app's private plugin directory. Native plugins that ship Linux-only native libraries will not load.
 - Scheduled tasks, remote LAN access, and the Jellyfin web client run normally.
 - The build targets Android 12 (API 31) and newer. Release builds default to `arm64-v8a`; `x86_64` can be included for the Android emulator.
