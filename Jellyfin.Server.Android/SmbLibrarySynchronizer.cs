@@ -12,8 +12,7 @@ internal static class SmbLibrarySynchronizer
     {
         ".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".wmv", ".flv", ".mpg", ".mpeg",
         ".m2ts", ".ts", ".vob", ".iso", ".ogv", ".3gp",
-        ".mp3", ".flac", ".aac", ".m4a", ".ogg", ".oga", ".opus", ".wav", ".wma", ".ape", ".alac",
-        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff", ".tif"
+        ".mp3", ".flac", ".aac", ".m4a", ".ogg", ".oga", ".opus", ".wav", ".wma", ".ape", ".alac"
     };
 
     public static async Task SyncAllAsync(Context context, int gatewayPort, CancellationToken cancellationToken)

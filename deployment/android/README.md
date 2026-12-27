@@ -62,10 +62,16 @@ A native Android app cannot mount CIFS/SMB shares into the global filesystem wit
 
 1. Open **SMB / network shares** and add one or more shares (host, share name, optional domain, username, and password).
 2. The app starts a local HTTP gateway on port `8097` (or the next free port) and writes one `.strm` file per media file under its private `smb-library` folder. The URL in each `.strm` uses an unguessable per-install token.
-3. In the Jellyfin web UI, add a library folder from the directory browser. It starts in **Internal storage** (`/storage/emulated/0`) and also lists **SMB library** (`/data/user/0/org.jellyfin.server.android/files/jellyfin/data/smb-library`) when that folder exists. You can also copy the path from the SMB dialog.
-4. Enable real-time monitoring on the Jellyfin library so changes are picked up automatically.
+3. In the Jellyfin web UI, add library folders from the directory browser. It starts in **Internal storage** (`/storage/emulated/0`) and also lists **SMB library** (`/data/user/0/org.jellyfin.server.android/files/jellyfin/data/smb-library`) when that folder exists. You can also copy the path from the SMB dialog.
+4. Each share is written under `smb-library/<share-id>/<original folder>`. Add one Jellyfin library per media type and point it at the matching folder. For a share named `Media`, for example:
+   - **Movies** library → `.../smb-library/<share-id>/Movies`
+   - **Shows** library → `.../smb-library/<share-id>/Series` (and `.../smb-library/<share-id>/Anime` as an additional folder)
+   - **Music** library → `.../smb-library/<share-id>/Music`
 
-Jellyfin probes the `.strm` URLs through the gateway, so SMB media gets normal media information, thumbnails, and direct-play support with HTTP range requests. SMB share credentials are stored in the app's private configuration directory (`smb-shares.json`). Adding, removing, or changing shares while the server is running triggers a resync; the gateway restarts with the server. The gateway is reachable from the LAN so remote clients can direct-play SMB media; keep the Jellyfin server on a trusted network.
+   Use separate library types rather than a mixed-content library, because a `.strm` file is identified as video or audio from the library type. Mixing music and video in one library makes the music entries resolve as videos. Image files in the share (cover art, thumbnails, etc.) are not converted to `.strm` files.
+5. Enable real-time monitoring on the Jellyfin library so changes are picked up automatically.
+
+Jellyfin probes the `.strm` URLs through the gateway, so SMB media gets normal media information, thumbnails, and direct-play support with HTTP range requests. Large shares can produce thousands of `.strm` files and take a minute or more to finish scanning; wait for **Scan Media Library** to complete instead of interrupting it. SMB share credentials are stored in the app's private configuration directory (`smb-shares.json`). Adding, removing, or changing shares while the server is running triggers a resync; the gateway restarts with the server. The gateway is reachable from the LAN so remote clients can direct-play SMB media; keep the Jellyfin server on a trusted network.
 
 ## Scope and limitations
 
