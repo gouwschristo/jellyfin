@@ -39,6 +39,12 @@ internal static class ServerPaths
     public static string SmbSharesFile(Context context)
         => Path.Combine(Config(context), "smb-shares.json");
 
+    public static string FontConfigFile(Context context)
+        => Path.Combine(Config(context), "fonts.conf");
+
+    public static string FontCache(Context context)
+        => Path.Combine(Cache(context), "fontconfig");
+
     public static string NativeLibraryDir(Context context)
         => context.ApplicationInfo?.NativeLibraryDir ?? string.Empty;
 

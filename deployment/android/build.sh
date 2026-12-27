@@ -5,8 +5,16 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEPS_DIR="${ANDROID_DEPS_DIR:-$ROOT_DIR/.android-deps}"
 JELLYFIN_WEB_VERSION="${JELLYFIN_WEB_VERSION:-v12.4}"
 FFMPEG_VERSION="${FFMPEG_VERSION:-8.1.3}"
+X264_COMMIT="${X264_COMMIT:-b35605ace3ddf7c1a5d67a2eb553f034aef41d55}"
+FREETYPE_VERSION="${FREETYPE_VERSION:-2.13.3}"
+FRIBIDI_VERSION="${FRIBIDI_VERSION:-1.0.16}"
+HARFBUZZ_VERSION="${HARFBUZZ_VERSION:-10.4.0}"
+EXPAT_VERSION="${EXPAT_VERSION:-2.6.4}"
+FONTCONFIG_VERSION="${FONTCONFIG_VERSION:-2.15.0}"
+LIBASS_VERSION="${LIBASS_VERSION:-0.17.4}"
 ANDROID_API="${ANDROID_API:-31}"
 ANDROID_ABI="${ANDROID_ABI:-arm64-v8a}"
+JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 
 log() {
     printf '\n==> %s\n' "$*"
@@ -27,6 +35,9 @@ require_command keytool
 require_command curl
 require_command tar
 require_command make
+require_command pkg-config
+require_command meson
+require_command ninja
 
 if ! dotnet workload list 2>/dev/null | grep -q '^android '; then
     echo "The .NET Android workload is not installed. Run: dotnet workload install android" >&2
@@ -43,6 +54,14 @@ if [[ -z "$ANDROID_NDK_HOME" || ! -d "$ANDROID_NDK_HOME" ]]; then
     echo "Android NDK not found. Set ANDROID_NDK_HOME or install an NDK through sdkmanager." >&2
     exit 1
 fi
+
+case "$ANDROID_ABI" in
+    arm64-v8a|x86_64|universal) ;;
+    *)
+        echo "Unsupported ANDROID_ABI: $ANDROID_ABI (use arm64-v8a, x86_64, or universal)" >&2
+        exit 1
+        ;;
+esac
 
 mkdir -p "$DEPS_DIR"
 
@@ -65,58 +84,276 @@ if [[ ! -f "$WEB_DIST/index.html" ]]; then
 fi
 
 FFMPEG_OUT="$DEPS_DIR/ffmpeg"
-if [[ ! -x "$FFMPEG_OUT/arm64-v8a/ffmpeg" || ! -x "$FFMPEG_OUT/x86_64/ffmpeg" ]]; then
-    log "Building static FFmpeg $FFMPEG_VERSION for Android"
-    FFMPEG_SRC="$DEPS_DIR/ffmpeg-src/$FFMPEG_VERSION"
-    if [[ ! -f "$FFMPEG_SRC/configure" ]]; then
-        rm -rf "$FFMPEG_SRC"
-        mkdir -p "$FFMPEG_SRC"
-        curl -fsSL --max-time 300 "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
-            | tar -xJ --strip-components=1 -C "$FFMPEG_SRC"
+FFMPEG_FEATURES_MARKER=".x264-libass-v1"
+TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+FFMPEG_SRC="$DEPS_DIR/src/ffmpeg"
+
+fetch_source() {
+    local name="$1"
+    local url="$2"
+    local target="$DEPS_DIR/src/$name"
+    if [[ -f "$target/.fetched" ]]; then
+        return
     fi
 
-    TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
-    build_ffmpeg_arch() {
-        local arch="$1"
-        local cpu="$2"
-        local abi="$3"
-        local build_dir="$DEPS_DIR/ffmpeg-build-$arch"
-        local extra_flags=()
-        if [[ "$arch" == "x86_64" ]]; then
-            extra_flags+=(--disable-x86asm)
+    log "Downloading $name"
+    rm -rf "$target" "$DEPS_DIR/src/.tmp-$name"
+    mkdir -p "$DEPS_DIR/src/.tmp-$name"
+    local archive="$DEPS_DIR/src/.$name.tar"
+    curl -fsSL --max-time 600 "$url" -o "$archive"
+    tar -xf "$archive" --strip-components=1 -C "$DEPS_DIR/src/.tmp-$name"
+    rm -f "$archive"
+    mv "$DEPS_DIR/src/.tmp-$name" "$target"
+    touch "$target/.fetched"
+}
+
+build_native_dependencies() {
+    local abi="$1"
+    local arch host meson_cpu ffmpeg_cpu
+    local x264_extra=()
+    local ffmpeg_extra=()
+    case "$abi" in
+        arm64-v8a)
+            arch=aarch64
+            host=aarch64-linux-android
+            meson_cpu=aarch64
+            ffmpeg_cpu=armv8-a
+            ;;
+        x86_64)
+            arch=x86_64
+            host=x86_64-linux-android
+            meson_cpu=x86_64
+            ffmpeg_cpu=x86-64
+            x264_extra+=(--disable-asm)
+            ffmpeg_extra+=(--disable-x86asm)
+            ;;
+        *)
+            echo "Unsupported ABI: $abi" >&2
+            exit 1
+            ;;
+    esac
+
+    local prefix="$DEPS_DIR/native/$abi"
+    local build_root="$DEPS_DIR/native-build/$abi"
+    local cross_file="$build_root/meson-cross.ini"
+    local cc="$TOOLCHAIN/bin/${arch}-linux-android${ANDROID_API}-clang"
+    local cxx="$TOOLCHAIN/bin/${arch}-linux-android${ANDROID_API}-clang++"
+    local ar="$TOOLCHAIN/bin/llvm-ar"
+    local ranlib="$TOOLCHAIN/bin/llvm-ranlib"
+    local strip="$TOOLCHAIN/bin/llvm-strip"
+    local nm="$TOOLCHAIN/bin/llvm-nm"
+    mkdir -p "$prefix" "$build_root" "$DEPS_DIR/src"
+
+    cat > "$cross_file" <<EOF
+[binaries]
+c = '$cc'
+cpp = '$cxx'
+ar = '$ar'
+strip = '$strip'
+pkgconfig = '/usr/bin/pkg-config'
+
+[host_machine]
+system = 'android'
+cpu_family = '$meson_cpu'
+cpu = '$meson_cpu'
+endian = 'little'
+
+[properties]
+pkg_config_libdir = '$prefix/lib/pkgconfig'
+
+[built-in options]
+c_args = ['-O2', '-fPIC', '-I$prefix/include']
+cpp_args = ['-O2', '-fPIC', '-I$prefix/include']
+c_link_args = ['-L$prefix/lib', '-Wl,-z,max-page-size=16384']
+cpp_link_args = ['-L$prefix/lib', '-Wl,-z,max-page-size=16384']
+EOF
+
+    (
+        export CC="$cc"
+        export CXX="$cxx"
+        export AR="$ar"
+        export RANLIB="$ranlib"
+        export STRIP="$strip"
+        export NM="$nm"
+        export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+        export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
+        export CFLAGS="-O2 -fPIC -I$prefix/include"
+        export LDFLAGS="-L$prefix/lib -Wl,-z,max-page-size=16384"
+
+        if [[ ! -f "$prefix/lib/libx264.a" ]]; then
+            log "[$abi] Building x264"
+            local work="$build_root/x264"
+            rm -rf "$work"
+            cp -a "$DEPS_DIR/src/x264" "$work"
+            (
+                cd "$work"
+                ./configure \
+                    --prefix="$prefix" \
+                    --host="$host" \
+                    --sysroot="$TOOLCHAIN/sysroot" \
+                    --enable-static --disable-cli --enable-pic \
+                    --disable-opencl --disable-avs --disable-swscale --disable-lavf --disable-ffms --disable-gpac --disable-lsmash \
+                    "${x264_extra[@]}" \
+                    --extra-cflags="-O2 -fPIC -I$prefix/include" \
+                    --extra-ldflags="-L$prefix/lib -Wl,-z,max-page-size=16384"
+                make -j"$JOBS"
+                make install
+            )
         fi
 
-        rm -rf "$build_dir"
-        mkdir -p "$build_dir" "$FFMPEG_OUT/$abi"
+        if [[ ! -f "$prefix/lib/libfreetype.a" ]]; then
+            log "[$abi] Building FreeType"
+            local work="$build_root/freetype"
+            rm -rf "$work"
+            cp -a "$DEPS_DIR/src/freetype" "$work"
+            (
+                cd "$work"
+                ./configure \
+                    --prefix="$prefix" \
+                    --host="$host" \
+                    --enable-static --disable-shared --with-pic \
+                    --without-zlib --without-bzip2 --without-png --without-harfbuzz --without-brotli
+                make -j"$JOBS"
+                make install
+            )
+        fi
+
+        if [[ ! -f "$prefix/lib/libfribidi.a" ]]; then
+            log "[$abi] Building FriBidi"
+            local work="$build_root/fribidi"
+            rm -rf "$work"
+            cp -a "$DEPS_DIR/src/fribidi" "$work"
+            (
+                cd "$work"
+                ./configure \
+                    --prefix="$prefix" \
+                    --host="$host" \
+                    --enable-static --disable-shared --with-pic \
+                    --disable-docs --disable-debug
+                make -j"$JOBS"
+                make install
+            )
+        fi
+
+        if [[ ! -f "$prefix/lib/libexpat.a" ]]; then
+            log "[$abi] Building Expat"
+            local work="$build_root/expat"
+            rm -rf "$work"
+            cp -a "$DEPS_DIR/src/expat" "$work"
+            (
+                cd "$work"
+                ./configure \
+                    --prefix="$prefix" \
+                    --host="$host" \
+                    --enable-static --disable-shared --with-pic \
+                    --without-docbook --without-xmlwf --without-examples --without-tests
+                make -j"$JOBS"
+                make install
+            )
+        fi
+
+        if [[ ! -f "$prefix/lib/libharfbuzz.a" ]]; then
+            log "[$abi] Building HarfBuzz"
+            local hb_build="$build_root/harfbuzz"
+            rm -rf "$hb_build"
+            meson setup "$hb_build" "$DEPS_DIR/src/harfbuzz" \
+                --cross-file "$cross_file" \
+                --prefix "$prefix" \
+                --default-library static \
+                --buildtype release \
+                -Dglib=disabled -Dgobject=disabled -Dcairo=disabled -Dchafa=disabled -Dicu=disabled -Dfreetype=disabled \
+                -Dgraphite=disabled -Dgraphite2=disabled -Dtests=disabled -Ddocs=disabled -Dutilities=disabled -Dintrospection=disabled -Dbenchmark=disabled
+            ninja -C "$hb_build"
+            meson install -C "$hb_build"
+        fi
+
+        if [[ ! -f "$prefix/lib/libfontconfig.a" ]]; then
+            log "[$abi] Building Fontconfig"
+            local fc_build="$build_root/fontconfig"
+            rm -rf "$fc_build"
+            meson setup "$fc_build" "$DEPS_DIR/src/fontconfig" \
+                --cross-file "$cross_file" \
+                --prefix "$prefix" \
+                --default-library static \
+                --buildtype release \
+                -Ddoc=disabled -Dnls=disabled -Dtests=disabled -Dtools=disabled -Dcache-build=disabled
+            ninja -C "$fc_build"
+            meson install -C "$fc_build"
+        fi
+
+        if [[ ! -f "$prefix/lib/libass.a" ]]; then
+            log "[$abi] Building libass"
+            local work="$build_root/libass"
+            rm -rf "$work"
+            cp -a "$DEPS_DIR/src/libass" "$work"
+            (
+                cd "$work"
+                ./configure \
+                    --prefix="$prefix" \
+                    --host="$host" \
+                    --enable-static --disable-shared --with-pic \
+                    --disable-libunibreak --disable-test --disable-compare
+                make -j"$JOBS"
+                make install
+            )
+        fi
+
+        log "[$abi] Building FFmpeg $FFMPEG_VERSION with x264 and libass"
+        local ff_build="$DEPS_DIR/ffmpeg-build/$abi"
+        rm -rf "$ff_build"
+        mkdir -p "$ff_build" "$FFMPEG_OUT/$abi"
         (
-            cd "$build_dir"
+            cd "$ff_build"
             "$FFMPEG_SRC/configure" \
                 --prefix="$FFMPEG_OUT/$abi" \
-                --target-os=android --arch="$arch" --cpu="$cpu" --enable-cross-compile \
+                --target-os=android --arch="$arch" --cpu="$ffmpeg_cpu" --enable-cross-compile \
                 --sysroot="$TOOLCHAIN/sysroot" \
-                --cc="$TOOLCHAIN/bin/${arch}-linux-android${ANDROID_API}-clang" \
-                --cxx="$TOOLCHAIN/bin/${arch}-linux-android${ANDROID_API}-clang++" \
-                --ar="$TOOLCHAIN/bin/llvm-ar" \
-                --nm="$TOOLCHAIN/bin/llvm-nm" \
-                --ranlib="$TOOLCHAIN/bin/llvm-ranlib" \
-                --strip="$TOOLCHAIN/bin/llvm-strip" \
-                --pkg-config=/bin/false \
+                --cc="${cc}" \
+                --cxx="${cxx}" \
+                --ar="${ar}" \
+                --nm="${nm}" \
+                --ranlib="${ranlib}" \
+                --strip="${strip}" \
+                --pkg-config=/usr/bin/pkg-config \
+                --pkg-config-flags=--static \
                 --enable-static --disable-shared --enable-pic --enable-small \
                 --disable-doc --disable-htmlpages --disable-manpages --disable-podpages --disable-txtpages \
                 --disable-debug --disable-symver --disable-autodetect --disable-ffplay \
                 --enable-ffmpeg --enable-ffprobe \
+                --enable-gpl --enable-libx264 --enable-libass \
                 --enable-protocol=file,http,tcp,pipe \
-                --extra-cflags="-O2" \
-                --extra-ldflags="-Wl,-z,max-page-size=16384" \
-                "${extra_flags[@]}"
-            make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
-            "$TOOLCHAIN/bin/llvm-strip" ffmpeg ffprobe
+                --extra-cflags="-O2 -I$prefix/include" \
+                --extra-ldflags="-L$prefix/lib -Wl,-z,max-page-size=16384" \
+                "${ffmpeg_extra[@]}"
+            make -j"$JOBS"
+            "$strip" ffmpeg ffprobe
             cp ffmpeg ffprobe "$FFMPEG_OUT/$abi/"
         )
-    }
+        touch "$FFMPEG_OUT/$abi/$FFMPEG_FEATURES_MARKER"
+    )
+}
 
-    build_ffmpeg_arch aarch64 armv8-a arm64-v8a
-    build_ffmpeg_arch x86_64 x86-64 x86_64
+need_ffmpeg=false
+for abi in $(case "$ANDROID_ABI" in universal) echo "arm64-v8a x86_64" ;; *) echo "$ANDROID_ABI" ;; esac); do
+    if [[ ! -x "$FFMPEG_OUT/$abi/ffmpeg" || ! -x "$FFMPEG_OUT/$abi/ffprobe" || ! -f "$FFMPEG_OUT/$abi/$FFMPEG_FEATURES_MARKER" ]]; then
+        need_ffmpeg=true
+    fi
+done
+
+if [[ "$need_ffmpeg" == "true" ]]; then
+    log "Preparing static FFmpeg $FFMPEG_VERSION dependencies for Android"
+    fetch_source x264 "https://code.videolan.org/videolan/x264/-/archive/${X264_COMMIT}/x264-${X264_COMMIT}.tar.gz"
+    fetch_source freetype "https://download.savannah.gnu.org/releases/freetype/freetype-${FREETYPE_VERSION}.tar.xz"
+    fetch_source fribidi "https://github.com/fribidi/fribidi/releases/download/v${FRIBIDI_VERSION}/fribidi-${FRIBIDI_VERSION}.tar.xz"
+    fetch_source harfbuzz "https://github.com/harfbuzz/harfbuzz/releases/download/${HARFBUZZ_VERSION}/harfbuzz-${HARFBUZZ_VERSION}.tar.xz"
+    fetch_source expat "https://github.com/libexpat/libexpat/releases/download/R_${EXPAT_VERSION//./_}/expat-${EXPAT_VERSION}.tar.xz"
+    fetch_source fontconfig "https://www.freedesktop.org/software/fontconfig/release/fontconfig-${FONTCONFIG_VERSION}.tar.xz"
+    fetch_source libass "https://github.com/libass/libass/releases/download/${LIBASS_VERSION}/libass-${LIBASS_VERSION}.tar.xz"
+    fetch_source ffmpeg "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
+
+    for abi in $(case "$ANDROID_ABI" in universal) echo "arm64-v8a x86_64" ;; *) echo "$ANDROID_ABI" ;; esac); do
+        build_native_dependencies "$abi"
+    done
 fi
 
 SIGNING_DIR="$DEPS_DIR/signing"

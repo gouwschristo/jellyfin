@@ -70,8 +70,8 @@
   </Target>
 
   <Target Name="PrepareAndroidNativeLibraries" BeforeTargets="_CheckProjectItems" DependsOnTargets="BuildJellyfinServer">
-    <Error Condition="!Exists('$(JellyfinFfmpegOutput)/arm64-v8a/ffmpeg')" Text="Android FFmpeg binaries were not found in '$(JellyfinFfmpegOutput)'. Run deployment/android/build.sh or set JellyfinFfmpegOutput." />
-    <Error Condition="!Exists('$(JellyfinFfmpegOutput)/x86_64/ffmpeg')" Text="Android FFmpeg binaries were not found in '$(JellyfinFfmpegOutput)'. Run deployment/android/build.sh or set JellyfinFfmpegOutput." />
+    <Error Condition="'$(JellyfinAndroidAbi)' != 'x86_64' And !Exists('$(JellyfinFfmpegOutput)/arm64-v8a/ffmpeg')" Text="Android ARM64 FFmpeg binaries were not found in '$(JellyfinFfmpegOutput)'. Run deployment/android/build.sh or set JellyfinFfmpegOutput." />
+    <Error Condition="'$(JellyfinAndroidAbi)' != 'arm64-v8a' And !Exists('$(JellyfinFfmpegOutput)/x86_64/ffmpeg')" Text="Android x86_64 FFmpeg binaries were not found in '$(JellyfinFfmpegOutput)'. Run deployment/android/build.sh or set JellyfinFfmpegOutput." />
 
     <Copy Condition="'$(JellyfinAndroidAbi)' != 'x86_64'" SourceFiles="$(JellyfinFfmpegOutput)/arm64-v8a/ffmpeg" DestinationFiles="$(IntermediateOutputPath)native/arm64-v8a/libffmpeg.so" />
     <Copy Condition="'$(JellyfinAndroidAbi)' != 'x86_64'" SourceFiles="$(JellyfinFfmpegOutput)/arm64-v8a/ffprobe" DestinationFiles="$(IntermediateOutputPath)native/arm64-v8a/libffprobe.so" />

@@ -315,6 +315,7 @@ public sealed class JellyfinServerService : Service
     private void PrepareEnvironment()
     {
         ServerPaths.EnsureDirectories(this);
+        FontConfigInstaller.EnsureInstalled(this);
         var tempDirectory = ServerPaths.Temp(this);
         Environment.SetEnvironmentVariable("TMPDIR", tempDirectory);
         Environment.SetEnvironmentVariable("TEMP", tempDirectory);

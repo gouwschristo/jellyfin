@@ -7,7 +7,7 @@
 - The Jellyfin server and its dependencies from this repository, built for `net11.0` and bundled into the APK.
 - Kestrel/ASP.NET Core managed assemblies. .NET does not ship an Android ASP.NET Core runtime pack, so the build packages the managed runtime assemblies and uses Android's native runtime for the rest.
 - Jellyfin Web (`v12.4` by default), served from `/web`.
-- Static FFmpeg and FFprobe (`8.1.3` by default), built from source with the Android NDK.
+- Static FFmpeg and FFprobe (`8.1.3` by default), built from source with the Android NDK, including x264 and libass/libfontconfig so software transcoding and subtitle burn-in work.
 - SkiaSharp, HarfBuzzSharp, SQLite, and PDFium native libraries for `arm64-v8a` and `x86_64`.
 
 ## Prerequisites
@@ -16,7 +16,7 @@
 - Android SDK and NDK (`ANDROID_HOME` or `ANDROID_SDK_ROOT`; `ANDROID_NDK_HOME` is optional when the NDK is under `$ANDROID_HOME/ndk`)
 - JDK 17 or 21
 - Node.js and npm (to build Jellyfin Web)
-- Build tools: `git`, `make`, `curl`, `tar`
+- Build tools: `git`, `make`, `curl`, `tar`, `pkg-config`, `meson`, `ninja`
 
 ## Build
 
@@ -40,7 +40,7 @@ ANDROID_KEY_PASS=... \
 deployment/android/build.sh
 ```
 
-The build produces an `arm64-v8a` APK by default (about 170 MB). Use `ANDROID_ABI=universal` to include `x86_64` for emulators as well, or `ANDROID_ABI=x86_64` for an emulator-only build. If you include `x86_64`, the build script also needs the x86_64 FFmpeg outputs in `.android-deps/ffmpeg`.
+The build produces an `arm64-v8a` APK by default. Use `ANDROID_ABI=universal` to include `x86_64` for emulators as well, or `ANDROID_ABI=x86_64` for an emulator-only build. The build script compiles x264, FreeType, FriBidi, HarfBuzz, Expat, Fontconfig, libass, and FFmpeg for each selected ABI, so the first build takes several minutes.
 
 Set `JELLYFIN_WEB_VERSION`, `FFMPEG_VERSION`, or `ANDROID_ABI` to override the pinned defaults. Passing extra arguments is forwarded to `dotnet publish`.
 
@@ -68,7 +68,9 @@ Jellyfin probes the `.strm` URLs through the gateway, so SMB media gets normal m
 
 ## Scope and limitations
 
-- Direct play is the supported playback mode. Hardware transcoding is not available. FFmpeg is included for media probing and image extraction; software transcoding is not part of the supported Android profile.
+- Direct play and software transcoding are supported. Subtitle burn-in uses the bundled libass with Android system fonts (`/system/fonts`, `/product/fonts`, `/system_ext/fonts`) and fonts embedded in media files.
+- Software transcoding is CPU-bound and has no hardware acceleration. High-bitrate 4K HEVC transcodes may not keep up on slower devices; direct play or lower transcode resolution works better.
+- Hardware transcoding (MediaCodec/QSV/NVENC/VAAPI) is not available.
 - Plugins can be installed through Jellyfin into the app's private plugin directory. Native plugins that ship Linux-only native libraries will not load.
 - Scheduled tasks, remote LAN access, and the Jellyfin web client run normally.
 - The build targets Android 12 (API 31) and newer. Release builds default to `arm64-v8a`; `x86_64` can be included for the Android emulator.
