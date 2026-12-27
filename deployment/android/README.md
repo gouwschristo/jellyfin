@@ -48,10 +48,11 @@ Set `JELLYFIN_WEB_VERSION`, `FFMPEG_VERSION`, or `ANDROID_ABI` to override the p
 
 1. Install the APK and open **Jellyfin Server**.
 2. Tap **Grant storage access** and enable **All files access**. This lets the server read media under `/storage/emulated/0/...` and attached shared storage.
-3. Tap **Battery optimization settings** and allow unrestricted background use so the foreground service keeps running when the screen is off.
-4. Tap **Start server**. The server listens on `0.0.0.0:8096` by default; the port can be changed while the server is stopped.
-5. Tap **Open web UI** (or use the displayed LAN URL from another device) and complete the Jellyfin setup wizard.
-6. Add libraries using device paths such as `/storage/emulated/0/Movies`.
+3. On Android 17 and newer, allow the **Local network access** permission (or tap **Grant local network access**). Without it, SMB shares and LAN playback are blocked by Android.
+4. Tap **Battery optimization settings** and allow unrestricted background use so the foreground service keeps running when the screen is off.
+5. Tap **Start server**. The server listens on `0.0.0.0:8096` by default; the port can be changed while the server is stopped.
+6. Tap **Open web UI** (or use the displayed LAN URL from another device) and complete the Jellyfin setup wizard.
+7. Add libraries using device paths such as `/storage/emulated/0/Movies`.
 
 A persistent notification keeps the server in the foreground and provides a **Stop** action. **Stop server** performs a graceful Jellyfin shutdown and database close.
 

@@ -22,6 +22,8 @@ namespace Jellyfin.Server.Android;
 public sealed class MainActivity : Activity
 {
     private const int NotificationPermissionRequestCode = 100;
+    private const int LocalNetworkPermissionRequestCode = 101;
+    private const string LocalNetworkPermission = "android.permission.ACCESS_LOCAL_NETWORK";
 
     private static readonly Color BackgroundColor = Color.ParseColor("#0F1418");
     private static readonly Color SurfaceColor = Color.ParseColor("#171E24");
@@ -37,6 +39,7 @@ public sealed class MainActivity : Activity
     private TextView _urlText = null!;
     private TextView _storageText = null!;
     private TextView _batteryText = null!;
+    private TextView _networkText = null!;
     private TextView _logText = null!;
     private EditText _portEdit = null!;
     private Button _startButton = null!;
@@ -53,6 +56,30 @@ public sealed class MainActivity : Activity
             && CheckSelfPermission(global::Android.Manifest.Permission.PostNotifications) != Permission.Granted)
         {
             RequestPermissions([global::Android.Manifest.Permission.PostNotifications], NotificationPermissionRequestCode);
+        }
+
+        if (OperatingSystem.IsAndroidVersionAtLeast(37)
+            && CheckSelfPermission(LocalNetworkPermission) != Permission.Granted)
+        {
+            RequestPermissions([LocalNetworkPermission], LocalNetworkPermissionRequestCode);
+        }
+    }
+
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    {
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != LocalNetworkPermissionRequestCode)
+        {
+            return;
+        }
+
+        var granted = OperatingSystem.IsAndroidVersionAtLeast(37)
+            && CheckSelfPermission(LocalNetworkPermission) == Permission.Granted;
+        Toast.MakeText(this, granted ? "Local network access granted." : "Local network access denied.", ToastLength.Short)?.Show();
+        UpdateUi();
+        if (granted)
+        {
+            NotifySmbChanged();
         }
     }
 
@@ -168,6 +195,11 @@ public sealed class MainActivity : Activity
         _copyUrlButton = AddButton(root, "Copy server URL", CopyServerUrl);
         AddButton(root, "Grant storage access", OpenStorageSettings);
         AddButton(root, "Battery optimization settings", OpenBatterySettings);
+        if (OperatingSystem.IsAndroidVersionAtLeast(37))
+        {
+            AddButton(root, "Grant local network access", RequestLocalNetworkAccess);
+        }
+
         AddButton(root, "SMB / network shares", ShowSmbDialog);
 
         AddSpacer(root, 12);
@@ -193,6 +225,12 @@ public sealed class MainActivity : Activity
             TextSize = 13
         };
         root.AddView(_batteryText);
+
+        _networkText = new TextView(this)
+        {
+            TextSize = 13
+        };
+        root.AddView(_networkText);
 
         AddSpacer(root, 18);
 
@@ -547,6 +585,36 @@ public sealed class MainActivity : Activity
             ? "Battery optimization: unrestricted"
             : "Battery optimization: active (server may be paused while idle)";
         _batteryText.SetTextColor(batteryUnrestricted ? SuccessColor : WarningColor);
+
+        if (OperatingSystem.IsAndroidVersionAtLeast(37))
+        {
+            var networkGranted = CheckSelfPermission(LocalNetworkPermission) == Permission.Granted;
+            _networkText.Text = networkGranted
+                ? "Local network access: granted"
+                : "Local network access: not granted. SMB shares and LAN access will not work.";
+            _networkText.SetTextColor(networkGranted ? SuccessColor : WarningColor);
+            _networkText.Visibility = ViewStates.Visible;
+        }
+        else
+        {
+            _networkText.Visibility = ViewStates.Gone;
+        }
+    }
+
+    private void RequestLocalNetworkAccess()
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(37))
+        {
+            return;
+        }
+
+        if (CheckSelfPermission(LocalNetworkPermission) == Permission.Granted)
+        {
+            Toast.MakeText(this, "Local network access is already granted.", ToastLength.Short)?.Show();
+            return;
+        }
+
+        RequestPermissions([LocalNetworkPermission], LocalNetworkPermissionRequestCode);
     }
 
     private void UpdateLogs()
