@@ -1,6 +1,4 @@
 using System;
-using System.Threading;
-using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -13,7 +11,7 @@ internal static class HostBuilderExtensions
     /// Configures the host lifetime supported by the current platform.
     /// </summary>
     /// <param name="builder">The host builder.</param>
-    /// <returns>The host builder.</returns>
+    /// <returns>The same builder, for chaining.</returns>
     public static IHostBuilder UsePlatformLifetime(this IHostBuilder builder)
     {
         if (OperatingSystem.IsAndroid())
@@ -28,13 +26,4 @@ internal static class HostBuilderExtensions
 
         return builder.UseConsoleLifetime();
     }
-}
-
-internal sealed class HeadlessHostLifetime : IHostLifetime
-{
-    public Task WaitForStartAsync(CancellationToken cancellationToken)
-        => Task.CompletedTask;
-
-    public Task StopAsync(CancellationToken cancellationToken)
-        => Task.CompletedTask;
 }

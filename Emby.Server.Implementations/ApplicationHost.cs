@@ -266,6 +266,23 @@ namespace Emby.Server.Implementations
 
         public string SystemId => _deviceId.Value;
 
+        /// <inheritdoc/>
+        public string Name => ApplicationProductName;
+
+        private string CertificatePath { get; set; }
+
+        public X509Certificate2 Certificate { get; private set; }
+
+        /// <inheritdoc/>
+        public bool ListenWithHttps => Certificate is not null && ConfigurationManager.GetNetworkConfiguration().EnableHttps;
+
+        public string FriendlyName =>
+            string.IsNullOrEmpty(ConfigurationManager.Configuration.ServerName)
+                ? Environment.MachineName
+                : ConfigurationManager.Configuration.ServerName;
+
+        public string RestoreBackupPath { get; set; }
+
         private static string GetApplicationProductName()
         {
             var configuredName = Environment.GetEnvironmentVariable("JELLYFIN_PRODUCT_NAME");
@@ -293,23 +310,6 @@ namespace Emby.Server.Implementations
 
             return "Jellyfin Server";
         }
-
-        /// <inheritdoc/>
-        public string Name => ApplicationProductName;
-
-        private string CertificatePath { get; set; }
-
-        public X509Certificate2 Certificate { get; private set; }
-
-        /// <inheritdoc/>
-        public bool ListenWithHttps => Certificate is not null && ConfigurationManager.GetNetworkConfiguration().EnableHttps;
-
-        public string FriendlyName =>
-            string.IsNullOrEmpty(ConfigurationManager.Configuration.ServerName)
-                ? Environment.MachineName
-                : ConfigurationManager.Configuration.ServerName;
-
-        public string RestoreBackupPath { get; set; }
 
         public string ExpandVirtualPath(string path)
         {

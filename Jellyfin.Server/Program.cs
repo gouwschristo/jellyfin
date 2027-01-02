@@ -22,6 +22,7 @@ using Jellyfin.Server.ServerSetupApp;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -58,6 +59,7 @@ namespace Jellyfin.Server
         private static long _startTimestamp;
         private static ILogger _logger = NullLogger.Instance;
         private static bool _restartOnShutdown;
+        private static TaskCompletionSource _shutdownRequest = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private static IStartupLogger<JellyfinMigrationService>? _migrationLogger;
         private static bool _optimizeDatabaseAfterMigration;
         private static string? _restoreFromBackup;
@@ -82,6 +84,7 @@ namespace Jellyfin.Server
 
         private static async Task StartApp(StartupOptions options)
         {
+            _shutdownRequest = new(TaskCreationOptions.RunContinuationsAsynchronously);
             _restoreFromBackup = options.RestoreArchive;
             _startTimestamp = Stopwatch.GetTimestamp();
             ServerApplicationPaths appPaths = StartupHelpers.CreateApplicationPaths(options);
@@ -142,6 +145,11 @@ namespace Jellyfin.Server
 
             do
             {
+                if (_shutdownRequest.Task.IsCompleted)
+                {
+                    break;
+                }
+
                 await StartServer(appPaths, options, startupConfig).ConfigureAwait(false);
 
                 if (_restartOnShutdown)
@@ -280,7 +288,14 @@ namespace Jellyfin.Server
                     _setupServer!.SoftStop();
                     if (options.StartupMode is null or Configuration.StartupMode.MediaServer)
                     {
-                        await Task.Delay(TimeSpan.FromMinutes(10)).ConfigureAwait(false);
+                        try
+                        {
+                            await _shutdownRequest.Task.WaitAsync(TimeSpan.FromMinutes(10)).ConfigureAwait(false);
+                        }
+                        catch (TimeoutException)
+                        {
+                            // Nobody asked for an earlier shutdown.
+                        }
                     }
 
                     await _setupServer!.StopAsync().ConfigureAwait(false);
@@ -304,16 +319,24 @@ namespace Jellyfin.Server
         }
 
         /// <summary>
-        /// Requests a graceful shutdown of the running server host.
+        /// Requests a graceful shutdown of the server. The task returned by <see cref="Main"/> completes once it has stopped.
+        /// Requests made before <see cref="Main"/> is called are ignored. It is safe to call this repeatedly.
         /// </summary>
-        /// <returns>A task that completes when the host has stopped.</returns>
-        public static async Task RequestShutdownAsync()
+        public static void RequestShutdown()
         {
-            var host = _jellyfinHost;
-            if (host is not null)
-            {
-                await host.StopAsync().ConfigureAwait(false);
-            }
+            _shutdownRequest.TrySetResult();
+            _jellyfinHost?.Services.GetService<IHostApplicationLifetime>()?.StopApplication();
+        }
+
+        /// <summary>
+        /// Queues a scan of all libraries on the running server.
+        /// </summary>
+        /// <returns><c>true</c> if the scan was queued, <c>false</c> if the server is not running.</returns>
+        public static bool QueueLibraryScan()
+        {
+            var libraryManager = _jellyfinHost?.Services.GetService<ILibraryManager>();
+            libraryManager?.QueueLibraryScan();
+            return libraryManager is not null;
         }
 
         /// <summary>
