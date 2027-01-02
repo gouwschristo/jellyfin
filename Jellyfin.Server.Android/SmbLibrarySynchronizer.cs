@@ -8,27 +8,38 @@ internal static class SmbLibrarySynchronizer
 {
     private const string Tag = "JellyfinServer";
 
-    private static readonly HashSet<string> MediaExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".wmv", ".flv", ".mpg", ".mpeg",
-        ".m2ts", ".ts", ".vob", ".iso", ".ogv", ".3gp",
-        ".mp3", ".flac", ".aac", ".m4a", ".ogg", ".oga", ".opus", ".wav", ".wma", ".ape", ".alac"
-    };
-
     public static async Task SyncAllAsync(Context context, int gatewayPort, CancellationToken cancellationToken)
     {
         var configuration = SmbConfigStore.Load(context);
         var libraryRoot = ServerPaths.SmbLibrary(context);
         Directory.CreateDirectory(libraryRoot);
 
+        foreach (var share in configuration.Shares)
+        {
+            SmbStatus.Set(share.Id, new SmbShareStatus(SmbSyncState.Waiting));
+        }
+
+        // Removed at the first change, so that a sync that gets interrupted still leads to a scan later.
+        var scannedMarker = ServerPaths.SmbScannedMarker(context);
+        var hasChanged = false;
+        Action onChange = () =>
+        {
+            if (!hasChanged)
+            {
+                hasChanged = true;
+                File.Delete(scannedMarker);
+            }
+        };
+
         var baseUrl = NetworkHelper.GetPrimaryUrl(gatewayPort);
         foreach (var share in configuration.Shares)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            SmbStatus.Set(share.Id, new SmbShareStatus(SmbSyncState.Syncing));
             try
             {
                 await Task.Run(
-                    () => SyncShare(context, share, configuration.Token, baseUrl, libraryRoot, cancellationToken),
+                    () => SyncShare(share, configuration.SigningKey, baseUrl, libraryRoot, onChange, cancellationToken),
                     cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -37,19 +48,24 @@ internal static class SmbLibrarySynchronizer
             }
             catch (Exception ex)
             {
+                SmbStatus.Set(share.Id, new SmbShareStatus(SmbSyncState.Failed, Error: ex.Message, FinishedAt: DateTime.Now));
                 Log.Warn(Tag, $"SMB sync failed for '{share.DisplayName}': {ex.Message}");
             }
         }
 
-        RemoveOrphanedShareDirectories(libraryRoot, configuration);
+        RemoveOrphanedShareDirectories(libraryRoot, configuration, onChange);
+        if (hasChanged || configuration.Shares.Count > 0)
+        {
+            QueueLibraryScanIfNeeded(scannedMarker);
+        }
     }
 
     private static void SyncShare(
-        Context context,
         SmbShare share,
-        string token,
+        string signingKey,
         string baseUrl,
         string libraryRoot,
+        Action onChange,
         CancellationToken cancellationToken)
     {
         using var connection = SmbConnection.Connect(share);
@@ -57,36 +73,42 @@ internal static class SmbLibrarySynchronizer
         Directory.CreateDirectory(shareDirectory);
 
         var generatedFiles = new HashSet<string>(StringComparer.Ordinal);
+        var unreadableDirectories = new List<string>();
         SyncDirectory(
             connection,
             share,
-            token,
+            signingKey,
             baseUrl,
             string.Empty,
             shareDirectory,
             generatedFiles,
+            unreadableDirectories,
+            onChange,
             cancellationToken);
 
-        foreach (var existingFile in Directory.EnumerateFiles(shareDirectory, "*.strm", SearchOption.AllDirectories))
+        var existingFiles = Directory.GetFiles(shareDirectory, "*.strm", SearchOption.AllDirectories).Select(Path.GetFullPath);
+        foreach (var staleFile in SmbLinks.GetStaleFiles(existingFiles, generatedFiles, unreadableDirectories))
         {
-            if (!generatedFiles.Contains(Path.GetFullPath(existingFile)))
-            {
-                File.Delete(existingFile);
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            onChange();
+            File.Delete(staleFile);
         }
 
         DeleteEmptyDirectories(shareDirectory);
+        SmbStatus.Set(share.Id, new SmbShareStatus(SmbSyncState.Synced, generatedFiles.Count, unreadableDirectories.Count, FinishedAt: DateTime.Now));
         Log.Info(Tag, $"SMB share '{share.DisplayName}' synchronized: {generatedFiles.Count} media files.");
     }
 
     private static void SyncDirectory(
         SmbConnection connection,
         SmbShare share,
-        string token,
+        string signingKey,
         string baseUrl,
         string smbRelativeDirectory,
         string localDirectory,
         HashSet<string> generatedFiles,
+        List<string> unreadableDirectories,
+        Action onChange,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -139,6 +161,12 @@ internal static class SmbLibrarySynchronizer
 
             if (entry.FileAttributes.HasFlag(SMBLibrary.FileAttributes.Directory))
             {
+                // What was synchronized from the folder before is removed as stale.
+                if (SmbLinks.IsExcluded(childRelativePath, share.Share, share.ExcludedFolders))
+                {
+                    continue;
+                }
+
                 var childLocalDirectory = Path.Combine(localDirectory, name);
                 Directory.CreateDirectory(childLocalDirectory);
                 try
@@ -146,22 +174,25 @@ internal static class SmbLibrarySynchronizer
                     SyncDirectory(
                         connection,
                         share,
-                        token,
+                        signingKey,
                         baseUrl,
                         childRelativePath,
                         childLocalDirectory,
                         generatedFiles,
+                        unreadableDirectories,
+                        onChange,
                         cancellationToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
+                    unreadableDirectories.Add(Path.GetFullPath(childLocalDirectory));
                     Log.Warn(Tag, $"SMB directory '{share.DisplayName}/{childRelativePath}' skipped: {ex.Message}");
                 }
 
                 continue;
             }
 
-            if (!MediaExtensions.Contains(Path.GetExtension(name)))
+            if (!SmbLinks.IsMediaFile(name))
             {
                 continue;
             }
@@ -173,14 +204,21 @@ internal static class SmbLibrarySynchronizer
                 continue;
             }
 
-            var url = $"{baseUrl}/smb/{token}/{share.Id}?path={Uri.EscapeDataString(childRelativePath)}";
+            var signature = SmbLinks.Sign(signingKey, share.Id, childRelativePath);
+            var url = $"{baseUrl}/smb/{signature}/{share.Id}?path={Uri.EscapeDataString(childRelativePath)}";
             Directory.CreateDirectory(localDirectory);
             if (!File.Exists(localPath) || !string.Equals(File.ReadAllText(localPath), url, StringComparison.Ordinal))
             {
+                onChange();
                 File.WriteAllText(localPath, url);
             }
 
             generatedFiles.Add(localPath);
+        }
+
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            SmbStatus.Set(share.Id, new SmbShareStatus(SmbSyncState.Syncing, generatedFiles.Count));
         }
     }
 
@@ -209,7 +247,7 @@ internal static class SmbLibrarySynchronizer
         return candidate;
     }
 
-    private static void RemoveOrphanedShareDirectories(string libraryRoot, SmbConfiguration configuration)
+    private static void RemoveOrphanedShareDirectories(string libraryRoot, SmbConfiguration configuration, Action onChange)
     {
         var validDirectories = configuration.Shares.Select(share => share.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var directory in Directory.EnumerateDirectories(libraryRoot))
@@ -218,6 +256,7 @@ internal static class SmbLibrarySynchronizer
             {
                 try
                 {
+                    onChange();
                     Directory.Delete(directory, recursive: true);
                 }
                 catch (Exception ex)
@@ -225,6 +264,20 @@ internal static class SmbLibrarySynchronizer
                     Log.Warn(Tag, $"Unable to remove stale SMB library folder '{directory}': {ex.Message}");
                 }
             }
+        }
+    }
+
+    private static void QueueLibraryScanIfNeeded(string scannedMarker)
+    {
+        if (File.Exists(scannedMarker))
+        {
+            return;
+        }
+
+        if (global::Jellyfin.Server.Program.QueueLibraryScan())
+        {
+            File.WriteAllText(scannedMarker, string.Empty);
+            Log.Info(Tag, "Queued a library scan because the network shares have changed.");
         }
     }
 

@@ -1,9 +1,6 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Cryptography;
-using System.Text;
-using Android.Content;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -55,9 +52,9 @@ internal sealed class SmbGateway : IAsyncDisposable
 
     public int Port { get; }
 
-    public static async Task<SmbGateway> StartAsync(Context context, SmbConfiguration configuration, CancellationToken cancellationToken)
+    public static async Task<SmbGateway> StartAsync(SmbConfiguration configuration, int serverPort, CancellationToken cancellationToken)
     {
-        var port = FindAvailablePort(configuration.GatewayPort);
+        var port = FindAvailablePort(configuration.GatewayPort, serverPort);
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options =>
@@ -67,7 +64,7 @@ internal sealed class SmbGateway : IAsyncDisposable
         });
 
         var application = builder.Build();
-        application.MapMethods("/smb/{token}/{shareId}", ["GET", "HEAD"], HandleRequestAsync);
+        application.MapMethods("/smb/{signature}/{shareId}", ["GET", "HEAD"], HandleRequestAsync);
         await application.StartAsync(cancellationToken).ConfigureAwait(false);
         return new SmbGateway(application, port);
     }
@@ -91,14 +88,15 @@ internal sealed class SmbGateway : IAsyncDisposable
     {
         var context = global::Android.App.Application.Context;
         var configuration = SmbConfigStore.Load(context);
-        var token = httpContext.Request.RouteValues["token"]?.ToString() ?? string.Empty;
-        if (!TokensMatch(token, configuration.Token))
+        var shareId = httpContext.Request.RouteValues["shareId"]?.ToString() ?? string.Empty;
+        var relativePath = httpContext.Request.Query["path"].ToString();
+        var signature = httpContext.Request.RouteValues["signature"]?.ToString() ?? string.Empty;
+        if (!SmbLinks.IsValidSignature(signature, configuration.SigningKey, shareId, relativePath))
         {
             httpContext.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
 
-        var shareId = httpContext.Request.RouteValues["shareId"]?.ToString() ?? string.Empty;
         var share = configuration.Shares.FirstOrDefault(item => string.Equals(item.Id, shareId, StringComparison.Ordinal));
         if (share is null)
         {
@@ -106,8 +104,7 @@ internal sealed class SmbGateway : IAsyncDisposable
             return;
         }
 
-        var relativePath = httpContext.Request.Query["path"].ToString();
-        if (!IsSafeRelativePath(relativePath))
+        if (!IsSafeRelativePath(relativePath) || !SmbLinks.IsMediaFile(relativePath))
         {
             httpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
@@ -292,23 +289,17 @@ internal sealed class SmbGateway : IAsyncDisposable
         return ContentTypes.TryGetValue(extension, out var contentType) ? contentType : "application/octet-stream";
     }
 
-    private static bool TokensMatch(string provided, string expected)
-    {
-        if (string.IsNullOrEmpty(provided) || string.IsNullOrEmpty(expected))
-        {
-            return false;
-        }
-
-        var providedHash = SHA256.HashData(Encoding.UTF8.GetBytes(provided));
-        var expectedHash = SHA256.HashData(Encoding.UTF8.GetBytes(expected));
-        return CryptographicOperations.FixedTimeEquals(providedHash, expectedHash);
-    }
-
-    private static int FindAvailablePort(int preferredPort)
+    private static int FindAvailablePort(int preferredPort, int serverPort)
     {
         var start = preferredPort is >= 1024 and <= 65535 ? preferredPort : 8097;
         for (var port = start; port < start + 20 && port <= 65535; port++)
         {
+            // Jellyfin binds its own port after the gateway has started.
+            if (port == serverPort)
+            {
+                continue;
+            }
+
             try
             {
                 using var listener = new TcpListener(IPAddress.Any, port);

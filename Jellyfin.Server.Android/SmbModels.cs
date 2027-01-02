@@ -13,6 +13,7 @@ internal sealed class SmbShare
     public string Domain { get; set; } = "WORKGROUP";
     public string Username { get; set; } = string.Empty;
     public string Password { get; set; } = string.Empty;
+    public List<string> ExcludedFolders { get; set; } = [];
 
     public string DisplayName => string.IsNullOrWhiteSpace(Name)
         ? $"{Host}/{Share}"
@@ -21,7 +22,7 @@ internal sealed class SmbShare
 
 internal sealed class SmbConfiguration
 {
-    public string Token { get; set; } = string.Empty;
+    public string SigningKey { get; set; } = string.Empty;
     public int GatewayPort { get; set; } = 8097;
     public List<SmbShare> Shares { get; set; } = [];
 }
@@ -54,9 +55,9 @@ internal static class SmbConfigStore
             config = new SmbConfiguration();
         }
 
-        if (string.IsNullOrWhiteSpace(config.Token))
+        if (string.IsNullOrWhiteSpace(config.SigningKey))
         {
-            config.Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            config.SigningKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
             Save(context, config);
         }
 

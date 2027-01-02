@@ -2,6 +2,8 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- Disabled in .editorconfig as well, but that is not applied once a file is linked from another project. -->
+    <NoWarn>$(NoWarn);SA0001</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -17,6 +19,11 @@
     </PackageReference>
     <PackageReference Include="coverlet.collector" />
     <PackageReference Include="Moq" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../../Jellyfin.Server.Android/SmbLinks.cs" Link="Android/SmbLinks.cs" />
+    <Compile Include="../../Jellyfin.Server.Android/WebUiDefaults.cs" Link="Android/WebUiDefaults.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -27,7 +27,8 @@ public sealed class JellyfinServerService : Service
     private Task? _serverTask;
     private PowerManager.WakeLock? _wakeLock;
     private bool _isForeground;
-    private bool _stopRequested;
+    private volatile bool _stopRequested;
+    private CancellationTokenSource _smbCancellation = new();
 
     public override void OnCreate()
     {
@@ -56,7 +57,6 @@ public sealed class JellyfinServerService : Service
             return StartCommandResult.NotSticky;
         }
 
-        _stopRequested = false;
         StartForegroundCompat(BuildNotification());
         StartServerIfNeeded();
         StartForegroundCompat(BuildNotification());
@@ -70,7 +70,7 @@ public sealed class JellyfinServerService : Service
         ServerRuntime.Changed -= OnRuntimeChanged;
         if (_serverTask is { IsCompleted: false } && ServerRuntime.State is ServerState.Starting or ServerState.Running)
         {
-            _ = global::Jellyfin.Server.Program.RequestShutdownAsync();
+            global::Jellyfin.Server.Program.RequestShutdown();
         }
 
         ReleaseWakeLock();
@@ -86,12 +86,17 @@ public sealed class JellyfinServerService : Service
                 return;
             }
 
+            _stopRequested = false;
+            _smbCancellation = new CancellationTokenSource();
             _serverTask = Task.Run(RunServerAsync);
         }
     }
 
     private async Task RunServerAsync()
     {
+        // Published only after cleanup, because the UI allows a new start as soon as it sees a final state.
+        var finalState = ServerState.Stopped;
+        var finalDetail = "Stopped";
         try
         {
             var port = ServerConfig.ReadPort(this);
@@ -101,28 +106,34 @@ public sealed class JellyfinServerService : Service
             await WebAssetInstaller.EnsureInstalledAsync(this, CancellationToken.None).ConfigureAwait(false);
             if (_stopRequested)
             {
-                ServerRuntime.Update(ServerState.Stopped, "Stopped", port);
                 return;
             }
 
-            ServerRuntime.Update(ServerState.Starting, "Syncing network shares...", port);
             try
             {
-                await SmbRuntime.EnsureStartedAndSyncedAsync(this, CancellationToken.None).ConfigureAwait(false);
+                // Only the gateway is needed for playback. The shares are synchronized once the server is running.
+                await SmbRuntime.EnsureGatewayAsync(this, port, _smbCancellation.Token).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                Log.Warn(Tag, $"SMB preparation failed: {ex.Message}");
+                Log.Warn(Tag, $"Unable to start SMB gateway: {ex.Message}");
             }
 
             if (_stopRequested)
             {
-                ServerRuntime.Update(ServerState.Stopped, "Stopped", port);
                 return;
             }
 
             ServerRuntime.Update(ServerState.Starting, "Starting Jellyfin...", port);
             PrepareEnvironment();
+            try
+            {
+                WebUiDefaults.Apply(ServerPaths.BrandingFile(this), ServerPaths.BrandingAppliedMarker(this));
+            }
+            catch (Exception ex)
+            {
+                Log.Warn(Tag, $"Unable to apply the web UI defaults: {ex.Message}");
+            }
 
             var args = new[]
             {
@@ -158,28 +169,27 @@ public sealed class JellyfinServerService : Service
                 }
             }
 
-            if (!_stopRequested && ServerRuntime.State != ServerState.Stopping)
+            if (!_stopRequested)
             {
-                var detail = Environment.ExitCode == 0
+                finalState = ServerState.Faulted;
+                finalDetail = Environment.ExitCode == 0
                     ? "Server exited unexpectedly"
                     : $"Server failed to start (exit code {Environment.ExitCode})";
-                ServerRuntime.Update(ServerState.Faulted, detail);
-            }
-            else if (ServerRuntime.State != ServerState.Faulted)
-            {
-                ServerRuntime.Update(ServerState.Stopped, "Stopped", port);
             }
         }
         catch (Exception ex)
         {
             Log.Error(Tag, ex.ToString());
-            ServerRuntime.Update(ServerState.Faulted, ex.Message);
+            finalState = ServerState.Faulted;
+            finalDetail = ex.Message;
         }
         finally
         {
             try
             {
+                await _smbCancellation.CancelAsync().ConfigureAwait(false);
                 await SmbRuntime.StopAsync().ConfigureAwait(false);
+                SmbStatus.Clear();
             }
             catch (Exception ex)
             {
@@ -193,24 +203,30 @@ public sealed class JellyfinServerService : Service
                 _isForeground = false;
             }
 
+            lock (_gate)
+            {
+                _serverTask = null;
+            }
+
             StopSelf();
+            ServerRuntime.Update(finalState, finalDetail);
         }
     }
 
     private async Task SyncSmbAsync()
     {
+        var cancellationToken = _smbCancellation.Token;
         try
         {
-            await SmbRuntime.EnsureStartedAndSyncedAsync(this, CancellationToken.None).ConfigureAwait(false);
-            ServerRuntime.Update(ServerState.Running, $"Listening on port {ServerRuntime.Port}", ServerRuntime.Port);
+            await SmbRuntime.SyncAsync(this, ServerRuntime.Port, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            // The server is stopping.
         }
         catch (Exception ex)
         {
-            Log.Error(Tag, ex.ToString());
-            ServerRuntime.Update(
-                ServerState.Running,
-                $"Listening on port {ServerRuntime.Port} (SMB sync failed: {ex.Message})",
-                ServerRuntime.Port);
+            Log.Error(Tag, $"SMB sync failed: {ex}");
         }
     }
 
@@ -225,43 +241,49 @@ public sealed class JellyfinServerService : Service
             return;
         }
 
-        var wasRunning = ServerRuntime.State == ServerState.Running;
-        ServerRuntime.Update(ServerState.Stopping, "Stopping server...");
-        if (wasRunning)
-        {
-            await RequestServerShutdownAsync().ConfigureAwait(false);
-        }
-
         Task? serverTask;
         lock (_gate)
         {
             serverTask = _serverTask;
         }
 
-        if (serverTask is not null)
+        ServerRuntime.Update(ServerState.Stopping, "Stopping server...");
+        await _smbCancellation.CancelAsync().ConfigureAwait(false);
+        if (serverTask is null)
         {
-            try
+            StopForeground(StopForegroundFlags.Remove);
+            _isForeground = false;
+            StopSelf();
+        }
+        else
+        {
+            // A request has no effect until the server host exists, so repeat it until the server has exited.
+            var slowStopTime = DateTime.UtcNow.AddSeconds(30);
+            var reportedSlowStop = false;
+            while (!serverTask.IsCompleted)
             {
-                await serverTask.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                ServerRuntime.Update(ServerState.Faulted, "Server shutdown timed out");
-                return;
+                await Task.Run(RequestServerShutdown).ConfigureAwait(false);
+                await Task.WhenAny(serverTask, Task.Delay(TimeSpan.FromMilliseconds(500))).ConfigureAwait(false);
+                if (!reportedSlowStop && !serverTask.IsCompleted && DateTime.UtcNow > slowStopTime)
+                {
+                    reportedSlowStop = true;
+                    ServerRuntime.Update(ServerState.Stopping, "Waiting for the server to finish its current work...");
+                }
             }
         }
 
-        if (ServerRuntime.State != ServerState.Faulted)
+        // The server task publishes the final state. This only covers a task that ended before "Stopping" was set.
+        if (ServerRuntime.State == ServerState.Stopping)
         {
             ServerRuntime.Update(ServerState.Stopped, "Stopped");
         }
     }
 
-    private async Task RequestServerShutdownAsync()
+    private static void RequestServerShutdown()
     {
         try
         {
-            await global::Jellyfin.Server.Program.RequestShutdownAsync().ConfigureAwait(false);
+            global::Jellyfin.Server.Program.RequestShutdown();
         }
         catch (Exception ex)
         {
@@ -277,23 +299,17 @@ public sealed class JellyfinServerService : Service
         };
 
         var webUrl = $"http://127.0.0.1:{port}/web/index.html";
-        while (!cancellationToken.IsCancellationRequested && !serverTask.IsCompleted)
+        while (!_stopRequested && !cancellationToken.IsCancellationRequested && !serverTask.IsCompleted)
         {
-            if (_stopRequested)
-            {
-                await RequestServerShutdownAsync().ConfigureAwait(false);
-                return;
-            }
-
             try
             {
                 using var response = await client.GetAsync(webUrl, cancellationToken).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode)
                 {
-                    ServerRuntime.Update(ServerState.Running, $"Listening on port {port}", port);
-                    if (_stopRequested)
+                    if (!_stopRequested)
                     {
-                        await RequestServerShutdownAsync().ConfigureAwait(false);
+                        ServerRuntime.Update(ServerState.Running, $"Listening on port {port}", port);
+                        _ = Task.Run(SyncSmbAsync, CancellationToken.None);
                     }
 
                     return;

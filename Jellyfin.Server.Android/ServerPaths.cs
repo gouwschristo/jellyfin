@@ -33,11 +33,23 @@ internal static class ServerPaths
     public static string NetworkConfigFile(Context context)
         => Path.Combine(Config(context), "network.xml");
 
+    public static string BrandingFile(Context context)
+        => Path.Combine(Config(context), "branding.xml");
+
+    public static string BrandingAppliedMarker(Context context)
+        => Path.Combine(Config(context), "branding-defaults-applied");
+
     public static string SmbLibrary(Context context)
         => Path.Combine(ProgramData(context), "smb-library");
 
     public static string SmbSharesFile(Context context)
         => Path.Combine(Config(context), "smb-shares.json");
+
+    /// <summary>
+    /// Exists while the Jellyfin library reflects everything that was synchronized from the shares.
+    /// </summary>
+    public static string SmbScannedMarker(Context context)
+        => Path.Combine(Config(context), "smb-library-scanned");
 
     public static string FontConfigFile(Context context)
         => Path.Combine(Config(context), "fonts.conf");
