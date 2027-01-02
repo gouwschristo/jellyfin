@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Jellyfin.Server.Android;
 using Xunit;
 
@@ -44,6 +45,48 @@ public class SmbLinksTests
     [InlineData("Photos", false)]
     public void IsExcluded_MatchesWholeFolderOnly(string path, bool expected)
         => Assert.Equal(expected, SmbLinks.IsExcluded(path, "Media", SmbLinks.ParseFolders(@" Music, \Photos\Old\ ,, /Media/Videos/")));
+
+    [Fact]
+    public void WithBaseUrl_GatewayLink_ReplacesOnlyTheAddress()
+    {
+        var stored = SmbLinks.Create(Key, "share", "Movies/http://a/smb & b.mkv", 8097);
+
+        Assert.StartsWith("http://127.0.0.1:8097/smb/", stored, StringComparison.Ordinal);
+        Assert.Equal(stored.Replace("127.0.0.1:8097", "10.0.0.5:8100", StringComparison.Ordinal), SmbLinks.WithBaseUrl(stored, "http://10.0.0.5:8100"));
+    }
+
+    [Theory]
+    [InlineData("https://example.test/audio.flac")]
+    [InlineData("http://192.168.0.5:8097/smb/short/share?path=a.mkv")]
+    [InlineData("rtsp://camera/smb/stream")]
+    public void WithBaseUrl_OtherUrl_IsUnchanged(string url)
+        => Assert.Equal(url, SmbLinks.WithBaseUrl(url, "http://10.0.0.5:8100"));
+
+    [Fact]
+    public void Write_OnlyAddressChanged_KeepsModificationTime()
+    {
+        var directory = Directory.CreateTempSubdirectory("jellyfin-strm-");
+        try
+        {
+            var file = Path.Combine(directory.FullName, "a.strm");
+            var time = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+            var link = SmbLinks.Create(Key, "share", "a.mkv", 8097);
+            Assert.True(SmbLinks.Write(file, SmbLinks.WithBaseUrl(link, "http://192.168.0.5:8097")));
+            File.SetLastWriteTimeUtc(file, time);
+
+            Assert.False(SmbLinks.Write(file, link));
+            Assert.Equal(link, File.ReadAllText(file));
+            Assert.Equal(time, File.GetLastWriteTimeUtc(file));
+            Assert.Single(directory.GetFiles());
+
+            Assert.True(SmbLinks.Write(file, SmbLinks.Create(Key, "share", "b.mkv", 8097)));
+            Assert.NotEqual(time, File.GetLastWriteTimeUtc(file));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
 
     [Fact]
     public void GetStaleFiles_KeepsFilesBelowUnreadableDirectories()

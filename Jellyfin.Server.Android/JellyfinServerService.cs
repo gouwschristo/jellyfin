@@ -148,6 +148,7 @@ public sealed class JellyfinServerService : Service
             Environment.ExitCode = 0;
             Environment.SetEnvironmentVariable("JELLYFIN_PRODUCT_NAME", "Jellyfin Server");
             Log.Info(Tag, "Starting embedded Jellyfin server");
+            MediaBrowser.Controller.Entities.BaseItem.ShortcutPathMapper = SmbRuntime.GetClientUrl;
             var serverTask = global::Jellyfin.Server.Program.Main(args);
             using var monitorCancellation = new CancellationTokenSource();
             var monitorTask = MonitorUntilRunningAsync(port, serverTask, monitorCancellation.Token);

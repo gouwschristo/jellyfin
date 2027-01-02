@@ -535,6 +535,12 @@ namespace MediaBrowser.Controller.Entities
 
         public static IMediaSourceManager MediaSourceManager { get; set; }
 
+        /// <summary>
+        /// Gets or sets an optional function that turns the remote target of a shortcut into the address handed out to clients.
+        /// Used when the server hosts the target itself and its own address can change.
+        /// </summary>
+        public static Func<string, string> ShortcutPathMapper { get; set; }
+
         public static IMediaSegmentManager MediaSegmentManager { get; set; }
 
         /// <summary>
@@ -1293,7 +1299,7 @@ namespace MediaBrowser.Controller.Entities
                 if (shortcutProtocol != MediaProtocol.File)
                 {
                     info.IsRemote = true;
-                    info.Path = item.ShortcutPath;
+                    info.Path = ShortcutPathMapper?.Invoke(item.ShortcutPath) ?? item.ShortcutPath;
                     info.Protocol = shortcutProtocol;
                 }
             }

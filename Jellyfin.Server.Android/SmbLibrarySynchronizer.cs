@@ -31,7 +31,6 @@ internal static class SmbLibrarySynchronizer
             }
         };
 
-        var baseUrl = NetworkHelper.GetPrimaryUrl(gatewayPort);
         foreach (var share in configuration.Shares)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -39,7 +38,7 @@ internal static class SmbLibrarySynchronizer
             try
             {
                 await Task.Run(
-                    () => SyncShare(share, configuration.SigningKey, baseUrl, libraryRoot, onChange, cancellationToken),
+                    () => SyncShare(share, configuration.SigningKey, gatewayPort, libraryRoot, onChange, cancellationToken),
                     cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -63,7 +62,7 @@ internal static class SmbLibrarySynchronizer
     private static void SyncShare(
         SmbShare share,
         string signingKey,
-        string baseUrl,
+        int gatewayPort,
         string libraryRoot,
         Action onChange,
         CancellationToken cancellationToken)
@@ -78,7 +77,7 @@ internal static class SmbLibrarySynchronizer
             connection,
             share,
             signingKey,
-            baseUrl,
+            gatewayPort,
             string.Empty,
             shareDirectory,
             generatedFiles,
@@ -103,7 +102,7 @@ internal static class SmbLibrarySynchronizer
         SmbConnection connection,
         SmbShare share,
         string signingKey,
-        string baseUrl,
+        int gatewayPort,
         string smbRelativeDirectory,
         string localDirectory,
         HashSet<string> generatedFiles,
@@ -175,7 +174,7 @@ internal static class SmbLibrarySynchronizer
                         connection,
                         share,
                         signingKey,
-                        baseUrl,
+                        gatewayPort,
                         childRelativePath,
                         childLocalDirectory,
                         generatedFiles,
@@ -204,13 +203,10 @@ internal static class SmbLibrarySynchronizer
                 continue;
             }
 
-            var signature = SmbLinks.Sign(signingKey, share.Id, childRelativePath);
-            var url = $"{baseUrl}/smb/{signature}/{share.Id}?path={Uri.EscapeDataString(childRelativePath)}";
             Directory.CreateDirectory(localDirectory);
-            if (!File.Exists(localPath) || !string.Equals(File.ReadAllText(localPath), url, StringComparison.Ordinal))
+            if (SmbLinks.Write(localPath, SmbLinks.Create(signingKey, share.Id, childRelativePath, gatewayPort)))
             {
                 onChange();
-                File.WriteAllText(localPath, url);
             }
 
             generatedFiles.Add(localPath);

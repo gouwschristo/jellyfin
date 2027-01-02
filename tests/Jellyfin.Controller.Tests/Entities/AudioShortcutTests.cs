@@ -22,6 +22,7 @@ public class AudioShortcutTests
     {
         var previousSources = BaseItem.MediaSourceManager;
         var previousSegments = BaseItem.MediaSegmentManager;
+        var previousMapper = BaseItem.ShortcutPathMapper;
         var sources = new Mock<IMediaSourceManager>();
         sources.Setup(value => value.GetPathProtocol(It.IsAny<string>()))
             .Returns((string path) => path.StartsWith("https://", StringComparison.Ordinal) ? MediaProtocol.Http : MediaProtocol.File);
@@ -38,9 +39,13 @@ public class AudioShortcutTests
             Assert.Equal(remote ? target : item.Path, source.Path);
             Assert.Equal(remote ? MediaProtocol.Http : MediaProtocol.File, source.Protocol);
             Assert.Equal(remote, source.IsRemote);
+
+            BaseItem.ShortcutPathMapper = path => path + "?mapped";
+            Assert.Equal(remote ? target + "?mapped" : item.Path, Assert.Single(item.GetMediaSources()).Path);
         }
         finally
         {
+            BaseItem.ShortcutPathMapper = previousMapper;
             BaseItem.MediaSourceManager = previousSources;
             BaseItem.MediaSegmentManager = previousSegments;
         }

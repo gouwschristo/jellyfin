@@ -63,7 +63,7 @@ A persistent notification keeps the server in the foreground and provides a **St
 A native Android app cannot mount CIFS/SMB shares into the global filesystem without root. Instead, the app includes an SMB2/3 gateway:
 
 1. Under **Network shares**, tap **Add network share** and add one or more shares (host, share name, optional domain, username, and password). Folders listed under **Skip folders** (comma-separated, relative to the share) are left out and removed from the library.
-2. The app starts a local HTTP gateway on port `8097` (or the next free port) and writes one `.strm` file per media file under its private `smb-library` folder. The URL in each `.strm` is signed for that one file, so it cannot be altered to read anything else on the share.
+2. The app starts a local HTTP gateway on port `8097` (or the next free port) and writes one `.strm` file per media file under its private `smb-library` folder. The URL in each `.strm` is signed for that one file, so it cannot be altered to read anything else on the share. The stored URL uses the loopback address; the server hands out the current address of the device to clients, so a new IP address does not cause a rescan.
 3. In the Jellyfin web UI, add library folders from the directory browser. It starts in **Internal storage** (`/storage/emulated/0`) and also lists **SMB library** (`/data/user/0/org.jellyfin.server.android/files/jellyfin/data/smb-library`) when that folder exists. You can also copy the path from the menu next to the share.
 4. Each share is written under `smb-library/<share-id>/<original folder>`. Add one Jellyfin library per media type and point it at the matching folder. For a share named `Media`, for example:
    - **Movies** library → `.../smb-library/<share-id>/Movies`

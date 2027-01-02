@@ -9,6 +9,28 @@ internal static class SmbRuntime
     // Separate from the gateway, so that stopping the server never waits for an unreachable file server.
     private static readonly SemaphoreSlim SyncGate = new(1, 1);
     private static SmbGateway? _gateway;
+    private static BaseUrl? _baseUrl;
+
+    /// <summary>
+    /// Turns a stored gateway link into one that other devices can reach at the current address of this device.
+    /// </summary>
+    public static string GetClientUrl(string storedUrl)
+    {
+        if (_gateway is not { } gateway)
+        {
+            return storedUrl;
+        }
+
+        // Called for every item of a list, while looking up the address is comparatively slow.
+        var baseUrl = _baseUrl;
+        if (baseUrl is null || baseUrl.Port != gateway.Port || System.Environment.TickCount64 >= baseUrl.ExpiresAt)
+        {
+            baseUrl = new BaseUrl(NetworkHelper.GetPrimaryUrl(gateway.Port), gateway.Port, System.Environment.TickCount64 + 5000);
+            _baseUrl = baseUrl;
+        }
+
+        return SmbLinks.WithBaseUrl(storedUrl, baseUrl.Url);
+    }
 
     /// <summary>
     /// Starts the gateway if any shares are configured, or stops it if there are none.
@@ -79,4 +101,6 @@ internal static class SmbRuntime
         _gateway = null;
         await gateway.DisposeAsync().ConfigureAwait(false);
     }
+
+    private sealed record BaseUrl(string Url, int Port, long ExpiresAt);
 }
