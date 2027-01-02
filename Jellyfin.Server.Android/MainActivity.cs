@@ -5,11 +5,10 @@ using Android.Graphics;
 using Android.OS;
 using Android.Provider;
 using Android.Text;
-using Android.Util;
 using Android.Views;
+using Android.Views.InputMethods;
 using Android.Widget;
 using ClipboardManager = Android.Content.ClipboardManager;
-using Environment = System.Environment;
 
 #pragma warning disable CA2213 // Android views are owned by the activity window.
 
@@ -18,96 +17,120 @@ namespace Jellyfin.Server.Android;
 [Activity(
     Label = "@string/app_name",
     MainLauncher = true,
+    LaunchMode = LaunchMode.SingleTop,
     ScreenOrientation = ScreenOrientation.Unspecified)]
 public sealed class MainActivity : Activity
 {
-    private const int NotificationPermissionRequestCode = 100;
+    private const int StartupPermissionsRequestCode = 100;
     private const int LocalNetworkPermissionRequestCode = 101;
+    private const int NotificationPermissionRequestCode = 102;
+    private const int TwoColumnWidthDp = 840;
+    private const int MaxContentWidthDp = 1200;
     private const string LocalNetworkPermission = "android.permission.ACCESS_LOCAL_NETWORK";
-
-    private static readonly Color BackgroundColor = Color.ParseColor("#0F1418");
-    private static readonly Color SurfaceColor = Color.ParseColor("#171E24");
-    private static readonly Color TextPrimaryColor = Color.ParseColor("#E6EDF3");
-    private static readonly Color TextSecondaryColor = Color.ParseColor("#8B98A5");
-    private static readonly Color SuccessColor = Color.ParseColor("#4ADE80");
-    private static readonly Color WarningColor = Color.ParseColor("#FBBF24");
-    private static readonly Color ErrorColor = Color.ParseColor("#F87171");
+    private const string LogExpandedKey = "logExpanded";
 
     private readonly Handler _handler = new(Looper.MainLooper!);
+    private readonly List<PermissionRow> _permissionRows = [];
+    private Ui _ui = null!;
+    private View _statusDot = null!;
     private TextView _statusText = null!;
     private TextView _detailText = null!;
-    private TextView _urlText = null!;
-    private TextView _storageText = null!;
-    private TextView _batteryText = null!;
-    private TextView _networkText = null!;
-    private TextView _logText = null!;
-    private EditText _portEdit = null!;
-    private Button _startButton = null!;
-    private Button _stopButton = null!;
+    private ProgressBar _progress = null!;
+    private View _addressRow = null!;
+    private TextView _addressText = null!;
+    private TextView _otherAddressText = null!;
+    private Button _serverButton = null!;
     private Button _openButton = null!;
-    private Button _copyUrlButton = null!;
+    private TextView _portText = null!;
+    private View _portRow = null!;
+    private LinearLayout _shareList = null!;
+    private View _syncButton = null!;
+    private TextView _logText = null!;
+    private View _logPanel = null!;
+    private ImageView _logChevron = null!;
+    private ServerState? _shownState;
+    private string? _shownShares;
+    private bool _logExpanded;
+    private bool _isResumed;
     private int _tickCount;
+    private int _configuredPort;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
+        _ui = new Ui(this);
+        _logExpanded = savedInstanceState?.GetBoolean(LogExpandedKey) ?? false;
         BuildUi();
-        if (OperatingSystem.IsAndroidVersionAtLeast(33)
-            && CheckSelfPermission(global::Android.Manifest.Permission.PostNotifications) != Permission.Granted)
+
+        // Android rejects a permission request while another one is pending, so ask for everything at once.
+        var missingPermissions = new List<string>();
+        if (OperatingSystem.IsAndroidVersionAtLeast(33) && !HasNotificationPermission())
         {
-            RequestPermissions([global::Android.Manifest.Permission.PostNotifications], NotificationPermissionRequestCode);
+            missingPermissions.Add(global::Android.Manifest.Permission.PostNotifications);
         }
 
-        if (OperatingSystem.IsAndroidVersionAtLeast(37)
-            && CheckSelfPermission(LocalNetworkPermission) != Permission.Granted)
+        if (!HasLocalNetworkPermission())
         {
-            RequestPermissions([LocalNetworkPermission], LocalNetworkPermissionRequestCode);
+            missingPermissions.Add(LocalNetworkPermission);
+        }
+
+        if (missingPermissions.Count > 0 && savedInstanceState is null)
+        {
+            RequestPermissions([.. missingPermissions], StartupPermissionsRequestCode);
         }
     }
 
     public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
     {
         base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != LocalNetworkPermissionRequestCode)
-        {
-            return;
-        }
-
-        var granted = OperatingSystem.IsAndroidVersionAtLeast(37)
-            && CheckSelfPermission(LocalNetworkPermission) == Permission.Granted;
-        Toast.MakeText(this, granted ? "Local network access granted." : "Local network access denied.", ToastLength.Short)?.Show();
         UpdateUi();
-        if (granted)
+        if (permissions.Contains(LocalNetworkPermission, StringComparer.Ordinal) && HasLocalNetworkPermission())
         {
-            NotifySmbChanged();
+            SyncShares();
         }
+        else if (requestCode != StartupPermissionsRequestCode && grantResults.Contains(Permission.Denied))
+        {
+            // Android stops showing the prompt after repeated denials, so offer the settings page instead.
+            OpenAppSettings();
+        }
+    }
+
+    protected override void OnSaveInstanceState(Bundle outState)
+    {
+        base.OnSaveInstanceState(outState);
+        outState.PutBoolean(LogExpandedKey, _logExpanded);
     }
 
     protected override void OnResume()
     {
         base.OnResume();
-        UpdateUi();
-        _handler.PostDelayed(Tick, 1000);
+        _isResumed = true;
+        _configuredPort = ServerConfig.ReadPort(this);
+        ServerRuntime.Changed += OnRuntimeChanged;
+        Tick();
     }
 
     protected override void OnPause()
     {
+        _isResumed = false;
+        ServerRuntime.Changed -= OnRuntimeChanged;
         _handler.RemoveCallbacks(Tick);
         base.OnPause();
     }
 
-    protected override void OnDestroy()
-    {
-        _handler.RemoveCallbacks(Tick);
-        _handler.Dispose();
-        base.OnDestroy();
-    }
+    private void OnRuntimeChanged()
+        => RunOnUiThread(() =>
+        {
+            if (_isResumed)
+            {
+                UpdateUi();
+            }
+        });
 
     private void Tick()
     {
-        _tickCount++;
         UpdateUi();
-        if (_tickCount % 2 == 0)
+        if (_logExpanded && _tickCount++ % 2 == 0)
         {
             UpdateLogs();
         }
@@ -117,203 +140,620 @@ public sealed class MainActivity : Activity
 
     private void BuildUi()
     {
-        var scrollView = new ScrollView(this);
-        var root = new LinearLayout(this)
-        {
-            Orientation = Orientation.Vertical
-        };
-        root.SetPadding(Dp(20), Dp(20), Dp(20), Dp(24));
-        root.SetBackgroundColor(BackgroundColor);
-        scrollView.AddView(root);
-        SetContentView(scrollView);
+        var widthDp = Resources!.Configuration!.ScreenWidthDp;
+        var gap = _ui.Dp(16);
 
-        var title = new TextView(this)
-        {
-            Text = GetString(Resource.String.app_name),
-            TextSize = 26
-        };
-        title.SetTextColor(TextPrimaryColor);
-        title.SetTypeface(null, TypefaceStyle.Bold);
-        root.AddView(title);
+        var content = _ui.Column();
+        content.AddView(BuildHeader(), Ui.Fill());
 
-        var subtitle = new TextView(this)
+        if (widthDp >= TwoColumnWidthDp)
         {
-            Text = "Embedded Jellyfin media server",
-            TextSize = 14
-        };
-        subtitle.SetTextColor(TextSecondaryColor);
-        root.AddView(subtitle);
-
-        AddSpacer(root, 18);
-
-        _statusText = new TextView(this)
+            var columns = new LinearLayout(this) { Orientation = Orientation.Horizontal, BaselineAligned = false };
+            var left = _ui.Column();
+            left.AddView(BuildStatusCard(), Ui.Fill());
+            left.AddView(BuildPermissionsCard(), Ui.Fill(gap));
+            var right = _ui.Column();
+            right.AddView(BuildSharesCard(), Ui.Fill());
+            right.AddView(BuildSettingsCard(), Ui.Fill(gap));
+            columns.AddView(left, Ui.Weighted());
+            columns.AddView(right, Ui.Weighted(gap));
+            content.AddView(columns, Ui.Fill(gap));
+        }
+        else
         {
-            TextSize = 20
-        };
-        _statusText.SetTypeface(null, TypefaceStyle.Bold);
-        root.AddView(_statusText);
-
-        _detailText = new TextView(this)
-        {
-            TextSize = 14
-        };
-        _detailText.SetTextColor(TextSecondaryColor);
-        root.AddView(_detailText);
-
-        AddSpacer(root, 12);
-
-        var portRow = new LinearLayout(this)
-        {
-            Orientation = Orientation.Horizontal
-        };
-        var portLabel = new TextView(this)
-        {
-            Text = "HTTP port"
-        };
-        portLabel.SetTextColor(TextPrimaryColor);
-        portLabel.Gravity = GravityFlags.CenterVertical;
-        portRow.AddView(portLabel);
-
-        _portEdit = new EditText(this)
-        {
-            InputType = InputTypes.ClassNumber
-        };
-        _portEdit.SetSingleLine(true);
-        _portEdit.SetText(ServerConfig.ReadPort(this).ToString(System.Globalization.CultureInfo.InvariantCulture), TextView.BufferType.Editable);
-        var portLayout = new LinearLayout.LayoutParams(Dp(96), ViewGroup.LayoutParams.WrapContent)
-        {
-            LeftMargin = Dp(16)
-        };
-        portRow.AddView(_portEdit, portLayout);
-        root.AddView(portRow);
-
-        AddSpacer(root, 14);
-
-        _startButton = AddButton(root, "Start server", StartServer);
-        _stopButton = AddButton(root, "Stop server", StopServer);
-        _openButton = AddButton(root, "Open web UI", OpenWebUi);
-        _copyUrlButton = AddButton(root, "Copy server URL", CopyServerUrl);
-        AddButton(root, "Grant storage access", OpenStorageSettings);
-        AddButton(root, "Battery optimization settings", OpenBatterySettings);
-        if (OperatingSystem.IsAndroidVersionAtLeast(37))
-        {
-            AddButton(root, "Grant local network access", RequestLocalNetworkAccess);
+            content.AddView(BuildStatusCard(), Ui.Fill(gap));
+            content.AddView(BuildSharesCard(), Ui.Fill(gap));
+            content.AddView(BuildPermissionsCard(), Ui.Fill(gap));
+            content.AddView(BuildSettingsCard(), Ui.Fill(gap));
         }
 
-        AddButton(root, "SMB / network shares", ShowSmbDialog);
+        content.AddView(BuildLogCard(), Ui.Fill(gap));
 
-        AddSpacer(root, 12);
+        // Keep lines readable on very wide screens.
+        var maxWidth = _ui.Dp(MaxContentWidthDp);
+        var width = _ui.Dp(widthDp) > maxWidth ? maxWidth : ViewGroup.LayoutParams.MatchParent;
+        var holder = new FrameLayout(this);
+        holder.AddView(content, new FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WrapContent, GravityFlags.CenterHorizontal));
 
-        _urlText = new TextView(this)
+        var scrollView = new ScrollView(this) { FillViewport = true };
+        scrollView.SetBackgroundColor(Ui.Background);
+        scrollView.VerticalScrollBarEnabled = false;
+        scrollView.AddView(holder);
+
+        // The app draws behind the system bars, so keep the content clear of them.
+        var root = new FrameLayout(this);
+        root.SetBackgroundColor(Ui.Background);
+        root.AddView(scrollView);
+        root.SetOnApplyWindowInsetsListener(new InsetsPadding(_ui.Dp(widthDp >= 600 ? 24 : 16)));
+        if (!OperatingSystem.IsAndroidVersionAtLeast(35))
         {
-            TextSize = 14
-        };
-        _urlText.SetTextColor(TextPrimaryColor);
-        _urlText.SetTextIsSelectable(true);
-        root.AddView(_urlText);
+            // Later versions always draw behind the system bars.
+            Window!.SetDecorFitsSystemWindows(false);
+        }
 
-        AddSpacer(root, 10);
+        SetContentView(root);
+    }
 
-        _storageText = new TextView(this)
+    private LinearLayout BuildHeader()
+    {
+        var header = _ui.Row();
+        header.SetPadding(_ui.Dp(4), _ui.Dp(4), 0, _ui.Dp(4));
+        var logo = new ImageView(this)
         {
-            TextSize = 13
+            LayoutParameters = new LinearLayout.LayoutParams(_ui.Dp(40), _ui.Dp(40)),
+            ImportantForAccessibility = ImportantForAccessibility.No
         };
-        root.AddView(_storageText);
+        logo.SetImageResource(Resource.Mipmap.ic_launcher);
+        header.AddView(logo);
+        var title = _ui.Text(GetString(Resource.String.app_name), 22, Ui.TextPrimary, medium: true);
+        title.AccessibilityHeading = true;
+        header.AddView(title, Ui.Weighted(_ui.Dp(12)));
+        return header;
+    }
 
-        _batteryText = new TextView(this)
+    private LinearLayout BuildStatusCard()
+    {
+        var card = _ui.CardColumn();
+
+        var statusRow = _ui.Row();
+        _statusDot = new View(this) { LayoutParameters = new LinearLayout.LayoutParams(_ui.Dp(12), _ui.Dp(12)) };
+        statusRow.AddView(_statusDot);
+        _statusText = _ui.Text(string.Empty, 28, Ui.TextPrimary, medium: true);
+        _statusText.AccessibilityLiveRegion = AccessibilityLiveRegion.Polite;
+        statusRow.AddView(_statusText, Ui.Weighted(_ui.Dp(12)));
+        card.AddView(statusRow, Ui.Fill());
+
+        _detailText = _ui.Text(string.Empty, 15, Ui.TextSecondary);
+        card.AddView(_detailText, Ui.Fill(_ui.Dp(6)));
+
+        _progress = new ProgressBar(this, null, global::Android.Resource.Attribute.ProgressBarStyleHorizontal) { Indeterminate = true };
+        card.AddView(_progress, Ui.Fill(_ui.Dp(8)));
+
+        var address = _ui.Row();
+        address.SetPadding(_ui.Dp(16), _ui.Dp(6), _ui.Dp(4), _ui.Dp(6));
+        address.Background = _ui.Rounded(Ui.Background, 16);
+        var addressTexts = _ui.Column();
+        addressTexts.AddView(_ui.Text("Connect your devices to", 12, Ui.TextSecondary));
+        _addressText = _ui.Text(string.Empty, 17, Ui.TextPrimary, medium: true);
+        _addressText.SetTextIsSelectable(true);
+        addressTexts.AddView(_addressText);
+        _otherAddressText = _ui.Text(string.Empty, 12, Ui.TextSecondary);
+        addressTexts.AddView(_otherAddressText);
+        address.AddView(addressTexts, Ui.Weighted());
+        address.AddView(_ui.IconButton(Resource.Drawable.ic_copy, "Copy server address", CopyServerUrl));
+        _addressRow = address;
+        card.AddView(address, Ui.Fill(_ui.Dp(16)));
+
+        var actions = _ui.Row();
+        _serverButton = _ui.Button("Start server", Resource.Drawable.ic_stat_jellyfin, Ui.ButtonKind.Primary, ToggleServer);
+        actions.AddView(_serverButton, Ui.Weighted());
+        _openButton = _ui.Button("Open Jellyfin", Resource.Drawable.ic_open, Ui.ButtonKind.Primary, OpenWebUi);
+        actions.AddView(_openButton, Ui.Weighted(_ui.Dp(12)));
+        card.AddView(actions, Ui.Fill(_ui.Dp(20)));
+        return card;
+    }
+
+    private LinearLayout BuildPermissionsCard()
+    {
+        var card = _ui.CardColumn();
+        card.AddView(CardTitle("Permissions"), Ui.Fill());
+        AddPermission(
+            card,
+            Resource.Drawable.ic_folder,
+            "Storage",
+            "Can read media on this device",
+            "Needed to read media on this device",
+            static () => global::Android.OS.Environment.IsExternalStorageManager,
+            OpenStorageSettings);
+        AddPermission(
+            card,
+            Resource.Drawable.ic_battery,
+            "Background use",
+            "Keeps running with the screen off",
+            "Android may pause the server with the screen off",
+            IsBatteryUnrestricted,
+            OpenBatterySettings);
+        if (OperatingSystem.IsAndroidVersionAtLeast(37))
         {
-            TextSize = 13
-        };
-        root.AddView(_batteryText);
+            AddPermission(
+                card,
+                Resource.Drawable.ic_wifi,
+                "Local network",
+                "Other devices and network shares can connect",
+                "Needed for other devices and network shares",
+                HasLocalNetworkPermission,
+                RequestLocalNetworkAccess);
+        }
 
-        _networkText = new TextView(this)
+        if (OperatingSystem.IsAndroidVersionAtLeast(33))
         {
-            TextSize = 13
-        };
-        root.AddView(_networkText);
+            AddPermission(
+                card,
+                Resource.Drawable.ic_bell,
+                "Notifications",
+                "Shows the server status",
+                "Shows the server status and a Stop button",
+                HasNotificationPermission,
+                RequestNotifications);
+        }
 
-        AddSpacer(root, 18);
+        return card;
+    }
 
-        var logTitle = new TextView(this)
+    private void AddPermission(LinearLayout card, int icon, string title, string grantedText, string missingText, Func<bool> isGranted, Action request)
+    {
+        var (row, subtitle) = ListRow(icon, title, missingText);
+        var check = _ui.Icon(Resource.Drawable.ic_check, Ui.Success);
+        check.ImportantForAccessibility = ImportantForAccessibility.Yes;
+        check.ContentDescription = "Allowed";
+        row.AddView(check);
+        var allow = _ui.Button("Allow", Resource.Drawable.ic_add, Ui.ButtonKind.Tonal, request);
+        allow.Text = "Allow";
+        row.AddView(allow);
+        card.AddView(row, Ui.Fill(_ui.Dp(8)));
+        _permissionRows.Add(new PermissionRow(subtitle, check, allow, grantedText, missingText, isGranted));
+    }
+
+    private LinearLayout BuildSharesCard()
+    {
+        var card = _ui.CardColumn();
+        var title = _ui.Row();
+        title.AddView(CardTitle("Network shares"), Ui.Weighted());
+        _syncButton = _ui.IconButton(Resource.Drawable.ic_sync, "Sync shares now", () =>
         {
-            Text = "Server log",
-            TextSize = 16
-        };
-        logTitle.SetTypeface(null, TypefaceStyle.Bold);
-        logTitle.SetTextColor(TextPrimaryColor);
-        root.AddView(logTitle);
+            SyncShares();
+            Toast.MakeText(this, "Syncing network shares.", ToastLength.Short)?.Show();
+        });
+        title.AddView(_syncButton);
+        card.AddView(title, Ui.Fill());
 
-        _logText = new TextView(this)
+        _shareList = _ui.Column();
+        card.AddView(_shareList, Ui.Fill());
+        card.AddView(
+            _ui.Button("Add network share", Resource.Drawable.ic_add, Ui.ButtonKind.Tonal, () => ShowShareDialog(null)),
+            Ui.Fill(_ui.Dp(12)));
+        return card;
+    }
+
+    private LinearLayout BuildSettingsCard()
+    {
+        var card = _ui.CardColumn();
+        card.AddView(CardTitle("Settings"), Ui.Fill());
+        var (row, value) = ListRow(Resource.Drawable.ic_port, "HTTP port", string.Empty);
+        _portText = value;
+        row.Background = Ui.Rippled(null, _ui.Rounded(Color.White, 12));
+        row.Click += (_, _) => ShowPortDialog();
+        _portRow = row;
+        card.AddView(row, Ui.Fill(_ui.Dp(8)));
+        return card;
+    }
+
+    private LinearLayout BuildLogCard()
+    {
+        var card = _ui.CardColumn();
+        var header = _ui.Row();
+        header.SetMinimumHeight(_ui.Dp(48));
+        header.Background = Ui.Rippled(null, _ui.Rounded(Color.White, 12));
+        header.AddView(_ui.Icon(Resource.Drawable.ic_log, Ui.TextSecondary));
+        header.AddView(CardTitle("Server log"), Ui.Weighted(_ui.Dp(16)));
+        _logChevron = _ui.Icon(Resource.Drawable.ic_expand, Ui.TextSecondary);
+        header.AddView(_logChevron);
+        header.Click += (_, _) =>
         {
-            TextSize = 10,
-            Typeface = Typeface.Monospace
+            _logExpanded = !_logExpanded;
+            ShowLog();
         };
-        _logText.SetTextColor(TextPrimaryColor);
+        card.AddView(header, Ui.Fill());
+
+        var panel = _ui.Column();
+        _logText = _ui.Text(string.Empty, 11, Ui.TextSecondary);
+        _logText.Typeface = Typeface.Monospace;
         _logText.SetTextIsSelectable(true);
-        _logText.SetBackgroundColor(SurfaceColor);
-        _logText.SetPadding(Dp(10), Dp(10), Dp(10), Dp(10));
-        root.AddView(_logText);
+        _logText.SetPadding(_ui.Dp(14), _ui.Dp(14), _ui.Dp(14), _ui.Dp(14));
+        _logText.Background = _ui.Rounded(Ui.Background, 16);
+        panel.AddView(_logText, Ui.Fill(_ui.Dp(8)));
+        panel.AddView(
+            _ui.Button("Copy log", Resource.Drawable.ic_copy, Ui.ButtonKind.Text, () => Copy("Jellyfin Server log", _logText.Text ?? string.Empty, "Log copied.")),
+            new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { TopMargin = _ui.Dp(8) });
+        _logPanel = panel;
+        card.AddView(panel, Ui.Fill());
+        ShowLog();
+        return card;
+    }
 
-        UpdateUi();
-        UpdateLogs();
+    private TextView CardTitle(string text)
+    {
+        var title = _ui.Text(text, 17, Ui.TextPrimary, medium: true);
+        title.AccessibilityHeading = true;
+        return title;
+    }
+
+    private (LinearLayout Row, TextView Subtitle) ListRow(int icon, string title, string subtitle)
+    {
+        var row = _ui.Row();
+        row.SetMinimumHeight(_ui.Dp(56));
+        row.AddView(_ui.Icon(icon, Ui.TextSecondary));
+        var texts = _ui.Column();
+        texts.AddView(_ui.Text(title, 15, Ui.TextPrimary));
+        var subtitleView = _ui.Text(subtitle, 13, Ui.TextSecondary);
+        texts.AddView(subtitleView);
+        row.AddView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f)
+        {
+            MarginStart = _ui.Dp(16),
+            MarginEnd = _ui.Dp(8)
+        });
+        return (row, subtitleView);
+    }
+
+    private void UpdateUi()
+    {
+        var state = ServerRuntime.State;
+        var isOff = state is ServerState.Stopped or ServerState.Faulted;
+        var isBusy = state is ServerState.Starting or ServerState.Stopping;
+        var port = isOff ? _configuredPort : ServerRuntime.Port;
+        if (_shownState != state)
+        {
+            _shownState = state;
+            _statusText.Text = state switch
+            {
+                ServerState.Running => "Running",
+                ServerState.Starting => "Starting",
+                ServerState.Stopping => "Stopping",
+                ServerState.Faulted => "Something went wrong",
+                _ => "Stopped"
+            };
+            _statusDot.Background = _ui.Rounded(
+                state switch
+                {
+                    ServerState.Running => Ui.Success,
+                    ServerState.Faulted => Ui.Error,
+                    ServerState.Stopped => Ui.TextSecondary,
+                    _ => Ui.Warning
+                },
+                6);
+
+            // Opening Jellyfin is the main action once the server runs, starting it is before that.
+            if (isOff)
+            {
+                _ui.StyleButton(_serverButton, "Start server", Resource.Drawable.ic_stat_jellyfin, Ui.ButtonKind.Primary);
+            }
+            else
+            {
+                _ui.StyleButton(_serverButton, "Stop server", Resource.Drawable.ic_stat_stop, Ui.ButtonKind.Tonal);
+            }
+
+            Ui.SetEnabled(_serverButton, state != ServerState.Stopping);
+            _openButton.Visibility = state == ServerState.Running ? ViewStates.Visible : ViewStates.Gone;
+            _progress.Visibility = isBusy ? ViewStates.Visible : ViewStates.Gone;
+            _addressRow.Visibility = state == ServerState.Running ? ViewStates.Visible : ViewStates.Gone;
+            Ui.SetEnabled(_syncButton, state == ServerState.Running);
+            _portRow.Enabled = isOff;
+        }
+
+        SetText(_detailText, state switch
+        {
+            ServerState.Running => "Ready for your devices",
+            ServerState.Stopped => "Start the server to stream your media",
+            _ => ServerRuntime.Detail
+        });
+        SetText(_portText, isOff ? port.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"{port} \u2022 stop the server to change it");
+
+        if (state == ServerState.Running)
+        {
+            var addresses = NetworkHelper.GetLanAddresses();
+            SetText(_addressText, GetServerUrl(addresses, port));
+            SetText(_otherAddressText, addresses.Count == 0
+                ? "No network connection. Only this device can connect."
+                : string.Join("\n", addresses.Skip(1).Select(address => $"or http://{address}:{port}")));
+            _otherAddressText.Visibility = addresses.Count == 1 ? ViewStates.Gone : ViewStates.Visible;
+        }
+
+        foreach (var row in _permissionRows)
+        {
+            var granted = row.IsGranted();
+            SetText(row.Subtitle, granted ? row.GrantedText : row.MissingText);
+            row.Subtitle.SetTextColor(granted ? Ui.TextSecondary : Ui.Warning);
+            row.Check.Visibility = granted ? ViewStates.Visible : ViewStates.Gone;
+            row.Allow.Visibility = granted ? ViewStates.Gone : ViewStates.Visible;
+        }
+
+        UpdateShares();
+    }
+
+    private void UpdateShares()
+    {
+        var shares = SmbConfigStore.Load(this).Shares;
+        var isRunning = ServerRuntime.State == ServerState.Running;
+        var rows = shares.Select(share => (Share: share, Status: DescribeShare(share, isRunning))).ToList();
+
+        // Rebuilding only on changes keeps an open menu and touch feedback alive.
+        var shown = string.Join('\n', rows.Select(row => $"{row.Share.Id}|{row.Share.DisplayName}|{string.Join(',', row.Share.ExcludedFolders)}|{row.Status}"));
+        if (string.Equals(shown, _shownShares, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _shownShares = shown;
+        _syncButton.Visibility = shares.Count > 0 ? ViewStates.Visible : ViewStates.Gone;
+        _shareList.RemoveAllViews();
+        if (rows.Count == 0)
+        {
+            _shareList.AddView(
+                _ui.Text("Stream media from a NAS or PC on your network. Add a share, then add its folders as libraries in Jellyfin.", 14, Ui.TextSecondary),
+                Ui.Fill(_ui.Dp(8)));
+            return;
+        }
+
+        foreach (var (share, (text, color)) in rows)
+        {
+            var name = string.IsNullOrWhiteSpace(share.Name) ? share.Share : share.Name;
+            var (row, subtitle) = ListRow(Resource.Drawable.ic_server, name, share.ExcludedFolders.Count == 0
+                ? $"{share.Host}/{share.Share}"
+                : $"{share.Host}/{share.Share} \u2022 skipping {string.Join(", ", share.ExcludedFolders)}");
+            var status = _ui.Text(text, 13, color);
+            ((LinearLayout)subtitle.Parent!).AddView(status);
+            ImageButton menuButton = null!;
+            menuButton = _ui.IconButton(Resource.Drawable.ic_more, $"Options for {name}", () => ShowShareMenu(menuButton, share, name));
+            row.AddView(menuButton);
+            _shareList.AddView(row, Ui.Fill(_ui.Dp(8)));
+        }
+    }
+
+    private static (string Text, Color Color) DescribeShare(SmbShare share, bool isRunning)
+    {
+        var status = isRunning ? SmbStatus.Get(share.Id) : null;
+        return status switch
+        {
+            null => (isRunning ? "Waiting to sync" : "Syncs when the server starts", Ui.TextSecondary),
+            { State: SmbSyncState.Waiting } => ("Waiting to sync", Ui.TextSecondary),
+            { State: SmbSyncState.Syncing, FileCount: 0 } => ("Connecting", Ui.Accent),
+            { State: SmbSyncState.Syncing } => ($"Syncing \u2022 {status.FileCount:N0} files found", Ui.Accent),
+            { State: SmbSyncState.Failed } => ("Sync failed: " + status.Error, Ui.Error),
+            { SkippedFolders: > 0 } => ($"{status.FileCount:N0} files \u2022 {status.SkippedFolders:N0} folders could not be read", Ui.Warning),
+            _ => ($"{status.FileCount:N0} files \u2022 synced at {status.FinishedAt:t}", Ui.Success)
+        };
+    }
+
+    private void ShowShareMenu(View anchor, SmbShare share, string name)
+    {
+        var menu = new PopupMenu(this, anchor, GravityFlags.End);
+        AddMenuItem(menu, "Edit", () => ShowShareDialog(share));
+        AddMenuItem(menu, "Copy library folder", () => Copy(
+            "Jellyfin library folder",
+            System.IO.Path.Combine(ServerPaths.SmbLibrary(this), share.Id),
+            "Folder copied. Use it when you add a library in Jellyfin."));
+        AddMenuItem(menu, "Remove", () => ConfirmRemoveShare(share, name));
+        menu.Show();
+    }
+
+    private static void AddMenuItem(PopupMenu menu, string title, Action onClick)
+        => menu.Menu!.Add(title)!.SetOnMenuItemClickListener(new MenuItemClick(onClick));
+
+    private void ConfirmRemoveShare(SmbShare share, string name)
+        => new AlertDialog.Builder(this)
+            .SetTitle($"Remove {name}?")!
+            .SetMessage("Its media disappears from your Jellyfin libraries. The files on the share are not touched.")!
+            .SetPositiveButton("Remove", (_, _) =>
+            {
+                var configuration = SmbConfigStore.Load(this);
+                configuration.Shares.RemoveAll(item => string.Equals(item.Id, share.Id, StringComparison.Ordinal));
+                SmbConfigStore.Save(this, configuration);
+                SyncShares();
+                UpdateUi();
+            })!
+            .SetNegativeButton("Cancel", (_, _) => { })!
+            .Show();
+
+    private void ShowShareDialog(SmbShare? existing)
+    {
+        var form = _ui.Column();
+        form.SetPadding(_ui.Dp(24), _ui.Dp(8), _ui.Dp(24), _ui.Dp(8));
+        var host = AddField(form, "Server", "192.168.0.10 or nas.local", existing?.Host, InputTypes.ClassText | InputTypes.TextVariationUri);
+        var shareName = AddField(form, "Share name", "Media", existing?.Share, InputTypes.ClassText | InputTypes.TextFlagNoSuggestions);
+        var user = AddField(form, "Username", "Leave empty for guest access", existing?.Username, InputTypes.ClassText | InputTypes.TextFlagNoSuggestions);
+        var hasPassword = !string.IsNullOrEmpty(existing?.Password);
+        var password = AddField(form, "Password", hasPassword ? "Leave empty to keep the current one" : string.Empty, null, InputTypes.ClassText | InputTypes.TextVariationPassword);
+        var domain = AddField(form, "Domain", "WORKGROUP", existing is null ? "WORKGROUP" : existing.Domain, InputTypes.ClassText | InputTypes.TextFlagNoSuggestions);
+        var excluded = AddField(form, "Skip folders (optional)", "Music, Photos/Old", existing is null ? null : string.Join(", ", existing.ExcludedFolders), InputTypes.ClassText | InputTypes.TextFlagNoSuggestions);
+        var name = AddField(form, "Display name (optional)", "Living room NAS", existing?.Name, InputTypes.ClassText | InputTypes.TextFlagCapSentences);
+
+        var scrollView = new ScrollView(this);
+        scrollView.AddView(form);
+        var dialog = new AlertDialog.Builder(this)
+            .SetTitle(existing is null ? "Add network share" : "Edit network share")!
+            .SetView(scrollView)!
+            .SetPositiveButton("Save", (_, _) => { })!
+            .SetNegativeButton("Cancel", (_, _) => { })!
+            .Create()!;
+        dialog.Show();
+
+        // Attached after showing the dialog, so that it stays open while something is missing.
+        dialog.GetButton((int)DialogButtonType.Positive)!.Click += (_, _) =>
+        {
+            var (hostValue, shareValue) = (Value(host).Trim('\\', '/'), Value(shareName).Trim('\\', '/'));
+            host.Error = hostValue.Length == 0 ? "Enter the server address" : null;
+            shareName.Error = shareValue.Length == 0 ? "Enter the share name" : null;
+            if (hostValue.Length == 0 || shareValue.Length == 0)
+            {
+                return;
+            }
+
+            var configuration = SmbConfigStore.Load(this);
+            var share = configuration.Shares.Find(item => string.Equals(item.Id, existing?.Id, StringComparison.Ordinal));
+            if (share is null)
+            {
+                share = new SmbShare { Id = Guid.NewGuid().ToString("N")[..8] };
+                configuration.Shares.Add(share);
+            }
+
+            share.Name = Value(name);
+            share.Host = hostValue;
+            share.Share = shareValue;
+            share.Domain = Value(domain);
+            share.ExcludedFolders = SmbLinks.ParseFolders(Value(excluded));
+            share.Username = Value(user);
+            if (share.Username.Length == 0)
+            {
+                share.Password = string.Empty;
+            }
+            else if (!string.IsNullOrEmpty(password.Text))
+            {
+                share.Password = password.Text;
+            }
+
+            SmbConfigStore.Save(this, configuration);
+            SyncShares();
+            UpdateUi();
+            dialog.Dismiss();
+        };
+    }
+
+    private void ShowPortDialog()
+    {
+        var form = _ui.Column();
+        form.SetPadding(_ui.Dp(24), _ui.Dp(8), _ui.Dp(24), _ui.Dp(8));
+        var port = AddField(form, "Between 1024 and 65535", "8096", _configuredPort.ToString(System.Globalization.CultureInfo.InvariantCulture), InputTypes.ClassNumber);
+        var dialog = new AlertDialog.Builder(this)
+            .SetTitle("HTTP port")!
+            .SetView(form)!
+            .SetPositiveButton("Save", (_, _) => { })!
+            .SetNegativeButton("Cancel", (_, _) => { })!
+            .Create()!;
+        dialog.Show();
+        dialog.GetButton((int)DialogButtonType.Positive)!.Click += (_, _) =>
+        {
+            if (!int.TryParse(Value(port), out var value) || value is < 1024 or > 65535)
+            {
+                port.Error = "Enter a port between 1024 and 65535";
+                return;
+            }
+
+            try
+            {
+                if (value != _configuredPort)
+                {
+                    ServerConfig.WritePort(this, value);
+                    _configuredPort = value;
+                }
+
+                UpdateUi();
+                dialog.Dismiss();
+            }
+            catch (Exception ex)
+            {
+                port.Error = ex.Message;
+            }
+        };
+    }
+
+    private EditText AddField(LinearLayout form, string label, string hint, string? value, InputTypes inputType)
+    {
+        var labelView = _ui.Text(label, 13, Ui.TextSecondary, medium: true);
+        form.AddView(labelView, Ui.Fill(_ui.Dp(12)));
+        var field = new EditText(this)
+        {
+            Id = View.GenerateViewId(),
+            Hint = hint,
+            InputType = inputType,
+            TextSize = 16,
+            Background = _ui.Rounded(Ui.Background, 12),
+            ImeOptions = ImeAction.Next
+        };
+        field.SetSingleLine(true);
+        field.SetHintTextColor(Color.ParseColor("#7C8594"));
+        field.SetPadding(_ui.Dp(14), _ui.Dp(12), _ui.Dp(14), _ui.Dp(12));
+        field.SetText(value ?? string.Empty, TextView.BufferType.Editable);
+        labelView.LabelFor = field.Id;
+        form.AddView(field, Ui.Fill(_ui.Dp(6)));
+        return field;
+    }
+
+    private static string Value(EditText field) => field.Text?.Trim() ?? string.Empty;
+
+    private void ToggleServer()
+    {
+        if (ServerRuntime.State is ServerState.Stopped or ServerState.Faulted)
+        {
+            StartServer();
+        }
+        else
+        {
+            SendServiceAction(JellyfinServerService.ActionStop);
+        }
     }
 
     private void StartServer()
     {
-        if (!int.TryParse(_portEdit.Text, out var port) || port is < 1024 or > 65535)
-        {
-            Toast.MakeText(this, "Enter a port between 1024 and 65535.", ToastLength.Short)?.Show();
-            return;
-        }
-
         try
         {
-            ServerConfig.WritePort(this, port);
-            ServerRuntime.Update(ServerState.Starting, "Starting server...", port);
+            ServerRuntime.Update(ServerState.Starting, "Preparing server...", _configuredPort);
             var intent = new Intent(this, typeof(JellyfinServerService));
             intent.SetAction(JellyfinServerService.ActionStart);
             StartForegroundService(intent);
-            UpdateUi();
         }
         catch (Exception ex)
         {
-            ServerRuntime.Update(ServerState.Faulted, ex.Message, port);
-            UpdateUi();
+            ServerRuntime.Update(ServerState.Faulted, ex.Message, _configuredPort);
         }
     }
 
-    private void StopServer()
+    private void SyncShares()
+    {
+        if (ServerRuntime.State == ServerState.Running)
+        {
+            SendServiceAction(JellyfinServerService.ActionSyncSmb);
+        }
+    }
+
+    private void SendServiceAction(string action)
     {
         var intent = new Intent(this, typeof(JellyfinServerService));
-        intent.SetAction(JellyfinServerService.ActionStop);
+        intent.SetAction(action);
         StartService(intent);
-        UpdateUi();
     }
 
     private void OpenWebUi()
     {
-        if (ServerRuntime.State != ServerState.Running)
-        {
-            Toast.MakeText(this, "Start the server first.", ToastLength.Short)?.Show();
-            return;
-        }
-
-        var url = $"http://127.0.0.1:{ServerRuntime.Port}/web/";
         try
         {
-            StartActivity(new Intent(Intent.ActionView, global::Android.Net.Uri.Parse(url)));
+            StartActivity(new Intent(Intent.ActionView, global::Android.Net.Uri.Parse($"http://127.0.0.1:{ServerRuntime.Port}/web/")));
         }
-        catch (Exception)
+        catch (ActivityNotFoundException)
         {
             Toast.MakeText(this, "No browser is available.", ToastLength.Short)?.Show();
         }
     }
 
     private void CopyServerUrl()
+        => Copy("Jellyfin Server address", GetServerUrl(NetworkHelper.GetLanAddresses(), ServerRuntime.Port), "Address copied.");
+
+    private static string GetServerUrl(IReadOnlyList<string> addresses, int port)
+        => $"http://{(addresses.Count > 0 ? addresses[0] : "127.0.0.1")}:{port}";
+
+    private void Copy(string label, string value, string message)
     {
-        var url = GetCurrentUrl();
-        CopyToClipboard("Jellyfin Server URL", url);
-        Toast.MakeText(this, "Copied " + url, ToastLength.Short)?.Show();
+        CopyToClipboard(label, value);
+        Toast.MakeText(this, message, ToastLength.Short)?.Show();
     }
 
     private void CopyToClipboard(string label, string value)
@@ -323,161 +763,6 @@ public sealed class MainActivity : Activity
         {
             clipboard.PrimaryClip = ClipData.NewPlainText(label, value);
         }
-    }
-
-    private void ShowSmbDialog()
-    {
-        var configuration = SmbConfigStore.Load(this);
-        var layout = new LinearLayout(this)
-        {
-            Orientation = Orientation.Vertical
-        };
-        layout.SetPadding(Dp(20), Dp(12), Dp(20), Dp(4));
-
-        var libraryPath = ServerPaths.SmbLibrary(this);
-        var note = new TextView(this)
-        {
-            Text = "Add SMB shares below. Jellyfin reads them through a local gateway that writes .strm entries.\n\n"
-                   + "Add this folder as a library in the Jellyfin web UI:\n" + libraryPath
-                   + "\n\nEnable real-time monitoring on the library to pick up changes automatically.",
-            TextSize = 12
-        };
-        note.SetTextIsSelectable(true);
-        layout.AddView(note);
-
-        var copyPathButton = new Button(this)
-        {
-            Text = "Copy library folder path"
-        };
-        copyPathButton.Click += (_, _) =>
-        {
-            CopyToClipboard("Jellyfin SMB library folder", libraryPath);
-            Toast.MakeText(this, "Copied SMB library folder path.", ToastLength.Short)?.Show();
-        };
-        layout.AddView(copyPathButton);
-
-        if (configuration.Shares.Count == 0)
-        {
-            var empty = new TextView(this)
-            {
-                Text = "No SMB shares configured."
-            };
-            layout.AddView(empty);
-        }
-        else
-        {
-            foreach (var share in configuration.Shares.ToList())
-            {
-                var row = new LinearLayout(this)
-                {
-                    Orientation = Orientation.Horizontal
-                };
-                var label = new TextView(this)
-                {
-                    Text = share.DisplayName
-                };
-                label.Gravity = GravityFlags.CenterVertical;
-                row.AddView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
-
-                var removeButton = new Button(this)
-                {
-                    Text = "Remove"
-                };
-                removeButton.Click += (_, _) =>
-                {
-                    var current = SmbConfigStore.Load(this);
-                    current.Shares.RemoveAll(item => string.Equals(item.Id, share.Id, StringComparison.Ordinal));
-                    SmbConfigStore.Save(this, current);
-                    NotifySmbChanged();
-                    ShowSmbDialog();
-                };
-                row.AddView(removeButton);
-                layout.AddView(row);
-            }
-        }
-
-        var scrollView = new ScrollView(this);
-        scrollView.AddView(layout);
-        var builder = new AlertDialog.Builder(this);
-        builder.SetTitle("SMB shares");
-        builder.SetView(scrollView);
-        builder.SetPositiveButton("Add share", (_, _) => ShowAddSmbShareDialog());
-        builder.SetNegativeButton("Close", (_, _) => { });
-        builder.Show();
-    }
-
-    private void ShowAddSmbShareDialog()
-    {
-        var layout = new LinearLayout(this)
-        {
-            Orientation = Orientation.Vertical
-        };
-        layout.SetPadding(Dp(20), Dp(12), Dp(20), Dp(4));
-
-        var nameField = CreateDialogField(layout, "Display name", string.Empty, InputTypes.ClassText);
-        var hostField = CreateDialogField(layout, "Server address (host or IP)", string.Empty, InputTypes.ClassText | InputTypes.TextVariationUri);
-        var shareField = CreateDialogField(layout, "Share name", string.Empty, InputTypes.ClassText);
-        var domainField = CreateDialogField(layout, "Domain (optional)", "WORKGROUP", InputTypes.ClassText);
-        var userField = CreateDialogField(layout, "Username (optional)", string.Empty, InputTypes.ClassText);
-        var passwordField = CreateDialogField(layout, "Password (optional)", string.Empty, InputTypes.ClassText | InputTypes.TextVariationPassword);
-
-        var builder = new AlertDialog.Builder(this);
-        builder.SetTitle("Add SMB share");
-        builder.SetView(layout);
-        builder.SetPositiveButton("Add", (_, _) =>
-            {
-                var host = hostField.Text?.Trim() ?? string.Empty;
-                var shareName = shareField.Text?.Trim() ?? string.Empty;
-                if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(shareName))
-                {
-                    Toast.MakeText(this, "Server address and share name are required.", ToastLength.Long)?.Show();
-                    return;
-                }
-
-                var configuration = SmbConfigStore.Load(this);
-                var share = new SmbShare
-                {
-                    Id = Guid.NewGuid().ToString("N")[..8],
-                    Name = nameField.Text?.Trim() ?? string.Empty,
-                    Host = host,
-                    Share = shareName,
-                    Domain = domainField.Text?.Trim() ?? string.Empty,
-                    Username = userField.Text?.Trim() ?? string.Empty,
-                    Password = passwordField.Text ?? string.Empty
-                };
-                configuration.Shares.Add(share);
-                SmbConfigStore.Save(this, configuration);
-                NotifySmbChanged();
-                Toast.MakeText(this, "SMB share saved.", ToastLength.Short)?.Show();
-            });
-        builder.SetNegativeButton("Cancel", (_, _) => { });
-        builder.Show();
-    }
-
-    private EditText CreateDialogField(LinearLayout parent, string hint, string value, InputTypes inputType)
-    {
-        var field = new EditText(this)
-        {
-            Hint = hint,
-            InputType = inputType
-        };
-        field.SetSingleLine(true);
-        field.SetText(value, TextView.BufferType.Editable);
-        parent.AddView(field);
-        return field;
-    }
-
-    private void NotifySmbChanged()
-    {
-        if (ServerRuntime.State != ServerState.Running)
-        {
-            return;
-        }
-
-        var intent = new Intent(this, typeof(JellyfinServerService));
-        intent.SetAction(JellyfinServerService.ActionSyncSmb);
-        StartService(intent);
-        ServerRuntime.Update(ServerState.Running, "Syncing network shares...", ServerRuntime.Port);
     }
 
     private void OpenStorageSettings()
@@ -537,115 +822,55 @@ public sealed class MainActivity : Activity
         }
     }
 
-    private void UpdateUi()
+    private bool IsBatteryUnrestricted()
+        => GetSystemService(PowerService) is PowerManager powerManager && powerManager.IsIgnoringBatteryOptimizations(PackageName!);
+
+    private bool HasNotificationPermission()
+        => !OperatingSystem.IsAndroidVersionAtLeast(33)
+            || CheckSelfPermission(global::Android.Manifest.Permission.PostNotifications) == Permission.Granted;
+
+    private bool HasLocalNetworkPermission()
+        => !OperatingSystem.IsAndroidVersionAtLeast(37)
+            || CheckSelfPermission(LocalNetworkPermission) == Permission.Granted;
+
+    private void RequestNotifications()
     {
-        var state = ServerRuntime.State;
-        var port = ServerRuntime.Port;
-        var detail = ServerRuntime.Detail;
-
-        _statusText.Text = state switch
+        if (OperatingSystem.IsAndroidVersionAtLeast(33))
         {
-            ServerState.Running => "Running",
-            ServerState.Starting => "Starting",
-            ServerState.Stopping => "Stopping",
-            ServerState.Faulted => "Error",
-            _ => "Stopped"
-        };
-        _statusText.SetTextColor(state switch
-        {
-            ServerState.Running => SuccessColor,
-            ServerState.Faulted => ErrorColor,
-            ServerState.Starting or ServerState.Stopping => WarningColor,
-            _ => TextSecondaryColor
-        });
-        _detailText.Text = string.Equals(detail, _statusText.Text, StringComparison.OrdinalIgnoreCase) ? string.Empty : detail;
-
-        var busy = state is ServerState.Starting or ServerState.Running or ServerState.Stopping;
-        _startButton.Enabled = !busy;
-        _stopButton.Enabled = state is ServerState.Starting or ServerState.Running or ServerState.Stopping;
-        _openButton.Enabled = state == ServerState.Running;
-        _portEdit.Enabled = state is ServerState.Stopped or ServerState.Faulted;
-
-        if (_portEdit.Enabled && !_portEdit.IsFocused && !int.TryParse(_portEdit.Text, out _))
-        {
-            _portEdit.SetText(port.ToString(System.Globalization.CultureInfo.InvariantCulture), TextView.BufferType.Editable);
-        }
-
-        _urlText.Text = BuildUrlText(port);
-
-        var storageGranted = OperatingSystem.IsAndroidVersionAtLeast(30) && global::Android.OS.Environment.IsExternalStorageManager;
-        _storageText.Text = storageGranted
-            ? "Storage access: all files access granted"
-            : "Storage access: not granted. Library files outside app storage will not be readable.";
-        _storageText.SetTextColor(storageGranted ? SuccessColor : WarningColor);
-
-        var powerManager = (PowerManager?)GetSystemService(PowerService);
-        var batteryUnrestricted = powerManager is not null && powerManager.IsIgnoringBatteryOptimizations(PackageName!);
-        _batteryText.Text = batteryUnrestricted
-            ? "Battery optimization: unrestricted"
-            : "Battery optimization: active (server may be paused while idle)";
-        _batteryText.SetTextColor(batteryUnrestricted ? SuccessColor : WarningColor);
-
-        if (OperatingSystem.IsAndroidVersionAtLeast(37))
-        {
-            var networkGranted = CheckSelfPermission(LocalNetworkPermission) == Permission.Granted;
-            _networkText.Text = networkGranted
-                ? "Local network access: granted"
-                : "Local network access: not granted. SMB shares and LAN access will not work.";
-            _networkText.SetTextColor(networkGranted ? SuccessColor : WarningColor);
-            _networkText.Visibility = ViewStates.Visible;
-        }
-        else
-        {
-            _networkText.Visibility = ViewStates.Gone;
+            RequestPermissions([global::Android.Manifest.Permission.PostNotifications], NotificationPermissionRequestCode);
         }
     }
 
     private void RequestLocalNetworkAccess()
+        => RequestPermissions([LocalNetworkPermission], LocalNetworkPermissionRequestCode);
+
+    private void OpenAppSettings()
     {
-        if (!OperatingSystem.IsAndroidVersionAtLeast(37))
-        {
-            return;
-        }
+        var intent = new Intent(Settings.ActionApplicationDetailsSettings);
+        intent.SetData(global::Android.Net.Uri.Parse("package:" + PackageName));
+        StartActivity(intent);
+    }
 
-        if (CheckSelfPermission(LocalNetworkPermission) == Permission.Granted)
+    private void ShowLog()
+    {
+        _logPanel.Visibility = _logExpanded ? ViewStates.Visible : ViewStates.Gone;
+        _logChevron.Rotation = _logExpanded ? 180 : 0;
+        ((View)_logChevron.Parent!).ContentDescription = _logExpanded ? "Hide server log" : "Show server log";
+        if (_logExpanded)
         {
-            Toast.MakeText(this, "Local network access is already granted.", ToastLength.Short)?.Show();
-            return;
+            UpdateLogs();
         }
-
-        RequestPermissions([LocalNetworkPermission], LocalNetworkPermissionRequestCode);
     }
 
     private void UpdateLogs()
+        => SetText(_logText, ReadLogTail(ServerPaths.Log(this)));
+
+    private static void SetText(TextView view, string text)
     {
-        var text = ReadLogTail(ServerPaths.Log(this));
-        if (!string.Equals(_logText.Text, text, StringComparison.Ordinal))
+        if (!string.Equals(view.Text, text, StringComparison.Ordinal))
         {
-            _logText.Text = text;
+            view.Text = text;
         }
-    }
-
-    private string BuildUrlText(int port)
-    {
-        var localUrl = $"http://127.0.0.1:{port}/web/";
-        var lanUrls = NetworkHelper.GetLanAddresses()
-            .Select(address => $"http://{address}:{port}/web/")
-            .ToList();
-        if (lanUrls.Count == 0)
-        {
-            return "Device: " + localUrl;
-        }
-
-        return "Device: " + localUrl + "\nLAN: " + string.Join("\nLAN: ", lanUrls);
-    }
-
-    private string GetCurrentUrl()
-    {
-        var port = ServerRuntime.Port;
-        var lanAddresses = NetworkHelper.GetLanAddresses();
-        var host = lanAddresses.Count > 0 ? lanAddresses[0] : "127.0.0.1";
-        return $"http://{host}:{port}/web/";
     }
 
     private static string ReadLogTail(string logDirectory, int maxLines = 100)
@@ -657,7 +882,7 @@ public sealed class MainActivity : Activity
                 return "No log yet.";
             }
 
-            var logFile = Directory.EnumerateFiles(logDirectory)
+            var logFile = Directory.EnumerateFiles(logDirectory, "log_*")
                 .Select(path => new FileInfo(path))
                 .OrderByDescending(file => file.LastWriteTimeUtc)
                 .FirstOrDefault();
@@ -686,26 +911,25 @@ public sealed class MainActivity : Activity
         }
     }
 
-    private Button AddButton(LinearLayout parent, string text, Action onClick)
+    private sealed record PermissionRow(TextView Subtitle, View Check, View Allow, string GrantedText, string MissingText, Func<bool> IsGranted);
+
+    private sealed class MenuItemClick(Action onClick) : Java.Lang.Object, IMenuItemOnMenuItemClickListener
     {
-        var button = new Button(this)
+        public bool OnMenuItemClick(IMenuItem item)
         {
-            Text = text
-        };
-        button.Click += (_, _) => onClick();
-        var layout = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, Dp(48))
-        {
-            TopMargin = Dp(6),
-            BottomMargin = Dp(6)
-        };
-        parent.AddView(button, layout);
-        return button;
+            onClick();
+            return true;
+        }
     }
 
-    private void AddSpacer(LinearLayout parent, int dp)
+    private sealed class InsetsPadding(int margin) : Java.Lang.Object, View.IOnApplyWindowInsetsListener
     {
-        parent.AddView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, Dp(dp)));
+        public WindowInsets OnApplyWindowInsets(View view, WindowInsets insets)
+        {
+            var bars = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout() | WindowInsets.Type.Ime());
+            view.SetPadding(bars.Left, bars.Top, bars.Right, bars.Bottom);
+            ((ViewGroup)((ViewGroup)view).GetChildAt(0)!).GetChildAt(0)!.SetPadding(margin, margin / 2, margin, margin);
+            return WindowInsets.Consumed!;
+        }
     }
-
-    private int Dp(int value) => (int)Math.Round(value * Resources!.DisplayMetrics!.Density);
 }

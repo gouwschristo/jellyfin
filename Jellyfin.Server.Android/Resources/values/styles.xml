@@ -2,14 +2,33 @@
 <resources>
   <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
     <item name="android:colorAccent">#FF00A4DC</item>
-    <item name="android:colorPrimary">#FF101010</item>
-    <item name="android:colorPrimaryDark">#FF000000</item>
+    <item name="android:colorPrimary">#FF101114</item>
+    <item name="android:colorPrimaryDark">#FF101114</item>
     <item name="android:windowLightStatusBar">false</item>
-    <item name="android:statusBarColor">#FF101010</item>
-    <item name="android:navigationBarColor">#FF101010</item>
-    <item name="android:windowBackground">#FF0F1418</item>
-    <item name="android:colorBackground">#FF0F1418</item>
-    <item name="android:textColorPrimary">#FFE6EDF3</item>
-    <item name="android:textColorSecondary">#FF8B98A5</item>
+    <item name="android:statusBarColor">@android:color/transparent</item>
+    <item name="android:navigationBarColor">@android:color/transparent</item>
+    <item name="android:windowBackground">#FF101114</item>
+    <item name="android:colorBackground">#FF101114</item>
+    <item name="android:textColorPrimary">#FFF2F4F7</item>
+    <item name="android:textColorSecondary">#FFA3ABB8</item>
+    <item name="android:alertDialogTheme">@style/AppDialog</item>
+    <item name="android:popupMenuStyle">@style/AppPopupMenu</item>
+  </style>
+
+  <style name="AppDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+    <item name="android:colorAccent">#FF00A4DC</item>
+    <item name="android:windowBackground">@drawable/bg_dialog</item>
+    <item name="android:buttonBarButtonStyle">@style/AppDialogButton</item>
+    <item name="android:textColorPrimary">#FFF2F4F7</item>
+    <item name="android:textColorSecondary">#FFA3ABB8</item>
+  </style>
+
+  <style name="AppDialogButton" parent="@android:style/Widget.Material.Button.Borderless.Colored">
+    <item name="android:textAllCaps">false</item>
+    <item name="android:textSize">15sp</item>
+  </style>
+
+  <style name="AppPopupMenu" parent="@android:style/Widget.Material.PopupMenu">
+    <item name="android:popupBackground">@drawable/bg_popup</item>
   </style>
 </resources>
